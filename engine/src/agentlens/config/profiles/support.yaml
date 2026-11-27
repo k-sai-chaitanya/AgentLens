@@ -1,0 +1,21 @@
+id: support
+name: Support Resolution
+version: 1
+description: IT, HR and customer support assistants.
+threshold: 75
+min_coverage: 70
+min_sample: 30
+metrics:
+  - BO-01
+  - BO-02
+  - BO-03
+  - BO-04
+  - BO-06
+  - RQ-01
+  - RQ-02
+  - RQ-03
+  - RQ-04
+  - UX-01
+  - UX-02
+  - UX-03
+  - UX-04

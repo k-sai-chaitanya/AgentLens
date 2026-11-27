@@ -1,0 +1,15 @@
+id: general
+name: General Response Quality
+version: 2
+description: Any conversational assistant.
+threshold: 75
+min_coverage: 70
+min_sample: 30
+metrics:
+  - RQ-01
+  - RQ-02
+  - RQ-03
+  - RQ-08
+  - UX-01
+  - UX-03
+  - UX-04

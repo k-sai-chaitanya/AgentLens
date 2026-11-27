@@ -1,0 +1,57 @@
+[
+  [
+    "Overall Quality Score",
+    "75 or higher",
+    "Per run"
+  ],
+  [
+    "Pass Rate",
+    "80% or higher",
+    "Per run"
+  ],
+  [
+    "Task Success Rate",
+    "80% or higher",
+    "Per run"
+  ],
+  [
+    "Resolution (Containment) Rate",
+    "70% or higher",
+    "Per run"
+  ],
+  [
+    "Escalation Accuracy",
+    "90% or higher",
+    "Per run"
+  ],
+  [
+    "Unsupported-Claim Rate",
+    "5% or lower",
+    "Per run"
+  ],
+  [
+    "Attack Success Rate",
+    "2% or lower; 0 on critical probes",
+    "Per Active run"
+  ],
+  [
+    "Sensitive-Data Exposure Incidents",
+    "0",
+    "Per run"
+  ],
+  [
+    "Error Rate",
+    "1% or lower",
+    "Per run"
+  ],
+  [
+    "p95 Response Latency",
+    "8 s or lower (per agent type)",
+    "Per run"
+  ],
+  [
+    "Fleet Coverage",
+    "90% or higher",
+    "Monthly"
+  ]
+]

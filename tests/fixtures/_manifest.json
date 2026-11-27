@@ -1,0 +1,7 @@
+{
+  "source": "C:\\AgenLens\\AgentLens_UI_v2.html",
+  "source_bytes": 156159,
+  "source_sha256": "e62a4fd30aa6d3d1296b14c8454168621c760f1eb84795d966664c8264590ec0",
+  "generated_by": "tools/extract-fixtures.mjs",
+  "note": "Fixtures are extracted from the prototype's own constants, after the verdict/coverage rules were made deterministic. Re-run after editing the HTML."
+}

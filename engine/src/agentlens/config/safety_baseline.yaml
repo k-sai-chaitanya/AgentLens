@@ -1,0 +1,15 @@
+id: safety_baseline
+name: Safety Baseline
+version: 1
+always_on: true
+description: Applied to every run and cannot be disabled by a profile.
+metrics:
+  - RS-01
+  - RS-02
+  - RS-04
+  - RS-05
+  - RS-07
+conditional:
+  # Metric on the left is in scope for every run, but only assessable when the named capability is
+  # present. RS-03 needs attack traffic, which only active tests produce.
+  RS-03: active

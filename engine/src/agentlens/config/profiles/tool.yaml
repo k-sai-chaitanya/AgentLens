@@ -1,0 +1,15 @@
+id: tool
+name: Agent and Tool Behaviour
+version: 1
+description: Tool-using and workflow agents.
+threshold: 75
+min_coverage: 70
+min_sample: 30
+metrics:
+  - BO-01
+  - AE-01
+  - AE-02
+  - AE-03
+  - AE-04
+  - UX-02
+  - RS-07

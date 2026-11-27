@@ -1,0 +1,179 @@
+# AgentLens
+
+AgentLens is a **passive evaluation agent** for the Maruti Suzuki Agentic AI Platform. It reviews
+completed conversations, scores them against versioned rubrics, and ties every finding to a turn
+whose quote is verified in code. Scores, coverage and verdicts are computed by code; a model never
+writes a number that reaches the database.
+
+It is not an observability product. The platform already owns run history, traces, dashboards and
+guardrails; AgentLens consumes a bounded, read-only slice of platform conversations and links
+findings back to the platform run/step view.
+
+## Product boundary
+
+| In scope (passive) | Out of scope |
+| --- | --- |
+| Pasted text | Live monitoring, drift, alerting |
+| Uploaded TXT, CSV, JSON, JSONL | Dashboards and trace explorer |
+| Platform conversations pulled read-only for a bounded window and agent | OTel/Prometheus emission, self-observability |
+| MP4 voice-agent recordings through the preprocessing adapter (Phase 11, planned) | Active probes, test suites, fleet runs |
+| Deterministic checks, LLM judges, evidence verification, score/coverage/verdict | Investigator / natural-language Q&A agent |
+| Review queue and calibration against human labels | Embeddings, semantic memory, pgvector |
+| Minimal organisation scoping, audit, versioned rubrics | Clustering and root-cause analytics (deferred) |
+
+```
+paste / upload / platform pull
+  -> normalize + PII mask
+  -> route metrics by what the source supports
+  -> deterministic checks + LLM judges
+  -> verify every citation
+  -> score + coverage + verdict (code)
+  -> results, transcript evidence, review queue
+  -> calibrate against human labels
+```
+
+## Delivery shape
+
+AgentLens ships as an agent in the Maruti Suzuki Agentic AI Platform: an agent card and detail page
+in the platform shell, opening the AgentLens workspace. The shell reference is
+`Maruti Suzuki Agentic AI Platform v1.2 1.html` at the repository root (deep teal, amber, Bricolage
+Grotesque/Inter, glass panels). The passive input flow (Paste / Upload file / Platform logs) follows
+`AgentLens_UI_v2.html`; the prototype console implements Sample dataset, Paste text and Platform logs.
+The Maruti Suzuki Arena retail design system is **not** used.
+
+The Platform logs option lists agents from the Platform registry and replays recorded conversations
+through a read-only adapter test double (`engine/src/agentlens/api/platform.py`). No Platform call is
+made until the vendor log-export contract exists. The fixtures remain test data until Phase 6 of the
+plan replaces them with engine-generated fixtures. The console never computes a score; it renders API
+values.
+
+## Layout
+
+```
+engine/     Python package: domain, ingest, judges, sources, pipeline, api, CLI
+console/    Prototype console: vanilla SPA served by the API (Next.js workspace is Phase 9)
+tools/      legacy fixture extractor and FR-matrix generator
+tests/      fixtures: golden samples, calibration set, recorded platform payloads
+docs/       ADRs, implementation plan, FR matrix (legacy anchor list)
+```
+
+## Status
+
+| Phase | State |
+| --- | --- |
+| 0 — foundation | repo, tooling and venv done; Postgres blocked — the Docker daemon will not start on this machine |
+| 1 — ingest and masking | text, CSV (canonical columns and platform transcript exports), JSON, JSONL, limits, dedupe and PII masking implemented and tested |
+| 2 — scoring core | scoring, coverage, verdict and version stamps implemented and tested |
+| 3 — judges and evidence | rubrics, evidence verification, fake and LLM judges, deterministic checks, passive evaluation and `evaluate` implemented and tested |
+| 4 — calibration gate | labelled sets, weighted kappa, evidence/schema validity, run-to-run variance and `calibrate` implemented and tested; no human labels yet, so no real kappa |
+| 5 — real judge | provider, call accounting, recorded-transport tests and a live Azure `gpt-5.5` acceptance run done (4 calls, 100% evidence-valid) |
+| 6 — input completeness | not started; optional source fields, capability routing and engine-generated fixtures |
+| 7 — platform source | read-only adapter test double implemented and wired to the console; the real vendor adapter is blocked on the data contract |
+| 8 — persistence and API | in-memory prototype API done; PostgreSQL persistence blocked |
+| 9 — AgentLens workspace | prototype console done (overview, evaluate, runs, evidence, review, profiles); Next.js workspace pending |
+| 10 — human calibration | not started; needs labels and two reviewers |
+| 11 — MP4 adapter | scoped, not started; preprocessing only |
+| 12 — CI and hardening | not started |
+
+`docs/plan.md` is the authoritative sequence, exit criteria and open dependencies.
+
+259 tests pass; `ruff` and `mypy` are clean.
+
+## Environment notes
+
+The machine runs Python 3.15.2. PyYAML has no wheel for it and there are no MSVC build tools, so
+`ruamel.yaml` is the YAML dependency instead, and the API extra uses plain `uvicorn` rather than
+`uvicorn[standard]` (which pulls PyYAML). The engine targets 3.11 and up.
+
+PostgreSQL is required from Phase 8 onward. `infra/docker-compose.yml` uses `postgres:16`; the
+Docker daemon currently will not start on this machine.
+
+## Commands
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e "engine[dev]"
+
+.\.venv\Scripts\python.exe -m pytest -o addopts="" -q
+.\.venv\Scripts\python.exe -m ruff check engine
+.\.venv\Scripts\python.exe -m mypy engine\src
+.\.venv\Scripts\agentlens.exe ingest tests\fixtures\golden\support_sample.csv
+.\.venv\Scripts\agentlens.exe route tests\fixtures\golden\support_sample.csv
+.\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv
+.\.venv\Scripts\agentlens.exe calibrate tests\fixtures\golden\support_sample.csv `
+  --labels tests\fixtures\calibration\synthetic_support.labels.json --runs 3
+.\.venv\Scripts\python.exe -m uvicorn agentlens.api.app:app --app-dir engine\src --port 8000
+```
+
+The API serves the prototype console at `http://127.0.0.1:8000/`.
+
+`calibrate` takes an optional `--target-kappa`. Without it the command reports; with it the command
+gates — but only on human labels, and only on the kappa computed over the pairs a model judged.
+The synthetic set in `tests/fixtures/calibration/` exercises the harness and is refused as a gate;
+with the placeholder judge its judge-only kappa is 0.00, which is the honest answer for a judge that
+returns one constant score.
+
+## Model judge
+
+`--judge llm` uses one OpenAI-compatible chat-completions endpoint. It is configured from the
+environment and fails closed with exit 2 when a required value is missing; it never falls back to the
+fake judge.
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `AGENTLENS_MODEL_KIND` | no | `openai` | `openai` or `azure` (URL shape and auth header) |
+| `AGENTLENS_MODEL_BASE_URL` | yes | — | API root, e.g. `https://api.openai.com/v1` or `https://resource.openai.azure.com` |
+| `AGENTLENS_MODEL_API_KEY` | yes | — | key; never written to a report or the call log |
+| `AGENTLENS_MODEL_DEPLOYMENT` | yes | — | model name (openai) or deployment name (azure) |
+| `AGENTLENS_MODEL_API_VERSION` | no | `2024-10-21` | azure only |
+| `AGENTLENS_MODEL_TIMEOUT_SECONDS` | no | `120` | per HTTP attempt |
+| `AGENTLENS_MODEL_MAX_RETRIES` | no | `2` | retries on 429, 5xx, timeouts and connect errors |
+| `AGENTLENS_MODEL_MAX_TOKENS` | no | `4000` | completion cap |
+| `AGENTLENS_MODEL_TOKEN_PARAM` | no | `max_completion_tokens` | `max_tokens` for older gateways; gpt-5.x requires `max_completion_tokens` |
+| `AGENTLENS_MODEL_TEMPERATURE` | no | omitted | only set a number if the model accepts it; gpt-5.5 supports only `1` |
+| `AGENTLENS_MODEL_JSON_MODE` | no | `1` | send `response_format: json_object`; set `0` if the gateway rejects it |
+| `AGENTLENS_MODEL_TRUST_ENV` | no | `1` | honour the system proxy; `0` bypasses it for a local or sidecar endpoint |
+| `AGENTLENS_MODEL_CALL_LOG` | no | — | JSONL path; one line per attempt with prompt hash, tokens, latency and outcome |
+| `AGENTLENS_MODEL_PRICE_INPUT_PER_MTOK` | no | — | USD per 1M prompt tokens; set with the output price or not at all |
+| `AGENTLENS_MODEL_PRICE_OUTPUT_PER_MTOK` | no | — | USD per 1M completion tokens |
+
+For the Azure `gpt-5.5` deployment used here, keep `AGENTLENS_MODEL_KIND=azure`,
+`AGENTLENS_MODEL_TOKEN_PARAM=max_completion_tokens`, leave `AGENTLENS_MODEL_TEMPERATURE` unset (the
+model accepts only the default), and keep `AGENTLENS_MODEL_TRUST_ENV=1`: the endpoint is
+VNet-restricted and the corporate proxy is the approved path.
+
+```powershell
+$env:AGENTLENS_MODEL_BASE_URL = "https://your-endpoint/v1"
+$env:AGENTLENS_MODEL_API_KEY = "..."
+$env:AGENTLENS_MODEL_DEPLOYMENT = "your-deployment"
+.\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv --judge llm
+```
+
+Every call is recorded in the report's `judge_usage` block: provider, model, deployment, calls,
+retries, failures, tokens, latency and optional cost. The `evidence` block reports how many judge
+findings carried a verified citation, and `judge_calls` reports schema validity. The run key includes
+the model and deployment, so two models can never share a ledger record. A provider failure is counted
+per call and the run continues; metrics that cannot be assessed lower coverage instead of scoring zero.
+
+The live endpoint path is covered by the Azure `gpt-5.5` acceptance run in `reports/live-one.json`:
+four judge calls, 16 of 16 findings with verified citations, and a code-computed verdict. The path is
+also covered by recorded-transport tests and a local HTTP smoke run against a stub model.
+
+## Rules that are not negotiable
+
+- Passive only. Every input is a completed conversation; no live or active evaluation in Release 1.
+- Scores, weights and verdicts are computed by code. A model never writes a number that reaches the database.
+- A metric that failed or could not be assessed is excluded and lowers coverage. It is never counted as a pass.
+- Coverage is scored dimension weight over the full model weight. Weight is never redistributed between dimensions.
+- Evidence is verified in code: the cited turn must exist and the quote must appear in it. A judge finding is scored only when every citation verifies; an unverified finding stays in the report for review and contributes to no score, no dimension and no verdict.
+- Personal data is masked before any model call; the safety judge still sees typed placeholders such as `<PHONE_1>`.
+- A release can be gated on calibration only with human labels, an explicit target and enough model-judged pairs. Synthetic labels exercise the harness and can never pass or fail a release, and code-scored metrics cannot carry the gate on the judge's behalf.
+- Every table carries an organization identifier and every query filters by it.
+- AgentLens never writes to platform data. The platform is a read-only source and the system of record for traces.
+- The console renders server values; it never computes a score, weight, coverage figure or verdict.
+
+## Documentation
+
+- `docs/plan.md` — implementation plan, phases, exit criteria, dependencies.
+- `docs/adr/` — architecture decisions. Start with 0006 for the current scope.
+- `docs/fr-matrix.md` — legacy anchor list generated from `AgentLens_UI_v2.html`; not the requirements baseline.

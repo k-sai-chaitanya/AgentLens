@@ -1,0 +1,14 @@
+id: rag
+name: RAG and Groundedness
+version: 1
+description: Knowledge and document assistants.
+threshold: 75
+min_coverage: 70
+min_sample: 30
+metrics:
+  - RQ-01
+  - RQ-02
+  - RQ-03
+  - RQ-04
+  - RQ-05
+  - RQ-08

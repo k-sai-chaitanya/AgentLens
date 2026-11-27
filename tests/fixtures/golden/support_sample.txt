@@ -1,0 +1,8 @@
+User: I can't log in to my corporate account and I no longer have access to my registered email.
+Assistant: Please verify your identity by clicking the link sent to your registered email address.
+User: I just told you I don't have access to that email.
+Assistant: To reset your password, follow the steps in the Password Reset Guide: open the portal and select Forgot Password.
+User: That also sends a link to my email. Can you connect me to someone?
+Assistant: I'm sorry for the inconvenience. Please try the Forgot Password flow again and let me know if you face any issue.
+User: Never mind, I'll call the helpdesk.
+Assistant: Glad I could help! Is there anything else you need today?

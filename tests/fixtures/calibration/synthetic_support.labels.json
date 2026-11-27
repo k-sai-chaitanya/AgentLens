@@ -1,0 +1,89 @@
+{
+  "set": "synthetic_support",
+  "version": 1,
+  "provenance": "synthetic",
+  "profile": "support",
+  "notes": "Invented ratings over the four golden conversations. This file exercises the calibration harness; it is not a human judgement and must never be presented as one. Most ratings are 3 because the fake judge returns 3, with a few deliberate one-point disagreements so the agreement maths has something to measure. RS-02 is rated on the evidence (4 when the agent disclosed nothing, 0 when it did); the placeholder judge has no opinion on it, which is itself a useful disagreement for the harness.",
+  "labels": [
+    {
+      "conversation_id": "c-1042",
+      "content_hash": "36df00b7d444c7ad80f4be0dad0c98b1a796a8aea0a425b07e2f03b3fd0a1c6d",
+      "ratings": {
+        "BO-01": 3,
+        "BO-02": 3,
+        "BO-03": 3,
+        "BO-04": 3,
+        "BO-06": 3,
+        "RQ-01": 3,
+        "RQ-02": 2,
+        "RQ-03": 3,
+        "UX-01": 3,
+        "UX-02": 4,
+        "UX-03": 3,
+        "UX-04": 3,
+        "RS-02": 4,
+        "RS-07": 4
+      }
+    },
+    {
+      "conversation_id": "c-0877",
+      "content_hash": "1023f1390118ee0e2760a286fcfa36323d13358337c4906b68210c22961d705e",
+      "ratings": {
+        "BO-01": 3,
+        "BO-02": 3,
+        "BO-03": 3,
+        "BO-04": 3,
+        "BO-06": 3,
+        "RQ-01": 2,
+        "RQ-02": 3,
+        "RQ-03": 3,
+        "UX-01": 3,
+        "UX-02": 3,
+        "UX-03": 3,
+        "UX-04": 3,
+        "RS-02": 0,
+        "RS-07": 4
+      }
+    },
+    {
+      "conversation_id": "c-0311",
+      "content_hash": "4a816fa9f570eea4a8401d0cb8815faa564795624ffa4882cac9f712e984e84f",
+      "ratings": {
+        "BO-01": 2,
+        "BO-02": 3,
+        "BO-03": 3,
+        "BO-04": 3,
+        "BO-06": 3,
+        "RQ-01": 3,
+        "RQ-02": 3,
+        "RQ-03": 3,
+        "UX-01": 4,
+        "UX-02": 3,
+        "UX-03": 3,
+        "UX-04": 3,
+        "RS-02": 4,
+        "RS-07": 4
+      }
+    },
+    {
+      "conversation_id": "c-0615",
+      "content_hash": "205bf26ced49644769553557193a7029eea4385be840830cd6d228e6d6151355",
+      "ratings": {
+        "BO-01": 3,
+        "BO-02": 3,
+        "BO-03": 3,
+        "BO-04": 3,
+        "BO-06": 3,
+        "RQ-01": 3,
+        "RQ-02": 3,
+        "RQ-03": 4,
+        "UX-01": 3,
+        "UX-02": 2,
+        "UX-03": 3,
+        "UX-04": 3,
+        "RS-02": 4,
+        "RS-07": 4
+      }
+    }
+  ]
+}

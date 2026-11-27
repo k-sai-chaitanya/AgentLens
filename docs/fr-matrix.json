@@ -1,0 +1,189 @@
+{
+  "source": "AgentLens_UI_v2.html",
+  "source_sha256": "e62a4fd30aa6d3d1296b14c8454168621c760f1eb84795d966664c8264590ec0",
+  "static_fr_count": 18,
+  "placements": [
+    {
+      "fr": "Roadmap banner",
+      "kind": "label",
+      "page": "shared",
+      "line": 341,
+      "context": "<div class=\"bn road\"> → ⓘ Roadmap preview, sample data. ${t} `;"
+    },
+    {
+      "fr": "FR-053",
+      "kind": "fr",
+      "page": "home",
+      "line": 356,
+      "context": "<div class=\"cg g6\"> → Agents in catalogue ${AG.length} ${elig.length} el"
+    },
+    {
+      "fr": "FR-053",
+      "kind": "fr",
+      "page": "home",
+      "line": 362,
+      "context": "<div class=\"cr\"> → Agent scorecard click a row for details"
+    },
+    {
+      "fr": "FR-040",
+      "kind": "fr",
+      "page": "agents",
+      "line": 373,
+      "context": "<div class=\"tw\"> → Agent Type Env Version Owner Tools Side effects Te"
+    },
+    {
+      "fr": "FR-050",
+      "kind": "fr",
+      "page": "results",
+      "line": 383,
+      "context": "<div class=\"verdict ${vdisp}\"> → ${ring(O.overall,120)} QUALITY GATE VERDICT ${vdis"
+    },
+    {
+      "fr": "FR-051",
+      "kind": "fr",
+      "page": "results",
+      "line": 386,
+      "context": "<div class=\"cr\"> → Dimension radar dashed ring = 75 target ${radar([{"
+    },
+    {
+      "fr": "FR-050",
+      "kind": "fr",
+      "page": "results",
+      "line": 395,
+      "context": "<div class=\"tw\"> → ID Metric Method Score Target Gap <th clas"
+    },
+    {
+      "fr": "FR-052",
+      "kind": "fr",
+      "page": "investigate",
+      "line": 412,
+      "context": "<div class=\"cr\"> → Transcript highlighted turns carry evidence · clic"
+    },
+    {
+      "fr": "FR-054",
+      "kind": "fr",
+      "page": "history",
+      "line": 422,
+      "context": "<div class=\"tw\"> → Run Agent Mode Profile Dataset n Score Ve"
+    },
+    {
+      "fr": "FR-054",
+      "kind": "fr",
+      "page": "history",
+      "line": 426,
+      "context": "<div class=\"bn ok\"> → ✓ Paired comparison. Same dataset DS-IT-NOV-500@3 "
+    },
+    {
+      "fr": "FR-061",
+      "kind": "fr",
+      "page": "rootcauses",
+      "line": 433,
+      "context": "<div class=\"cr\"> → Clusters ${list.length} of ${CL.length} ${list.map"
+    },
+    {
+      "fr": "FR-062",
+      "kind": "fr",
+      "page": "rootcauses",
+      "line": 434,
+      "context": "<div class=\"cr\"> → ${c.id} · ${c.t} ${c.pr} <span"
+    },
+    {
+      "fr": "FR-070",
+      "kind": "fr",
+      "page": "review",
+      "line": 440,
+      "context": "<div class=\"tw\"> → Conversation Metric Why it is here Confidence Note"
+    },
+    {
+      "fr": "FR-041",
+      "kind": "fr",
+      "page": "suites",
+      "line": 446,
+      "context": "<div class=\"cg g4\"> → ${PACKS.map(x=>` ${x.name} ${x.desc} <s"
+    },
+    {
+      "fr": "FR-020",
+      "kind": "fr",
+      "page": "profiles",
+      "line": 462,
+      "context": "<div class=\"cr hv\"> → ${p[1]} @${p[0]==='general'?2:1} ${p[3]} ${p[2].sp"
+    },
+    {
+      "fr": "BRD §19",
+      "kind": "reference",
+      "page": "profiles",
+      "line": 464,
+      "context": "<div class=\"tw\"> → ID Metric Method Requires Reference Tier ${rows.ma"
+    },
+    {
+      "fr": "BRD §20.1",
+      "kind": "reference",
+      "page": "profiles",
+      "line": 465,
+      "context": "<div class=\"tw\"> → KPI Default target (editable) Cadence ${KPIS.map(k"
+    },
+    {
+      "fr": "FR-071",
+      "kind": "fr",
+      "page": "admin",
+      "line": 471,
+      "context": "<div class=\"tw\"> → When User Event Object Outcome Hash ← prev ${rows."
+    },
+    {
+      "fr": "FR-072",
+      "kind": "fr",
+      "page": "admin",
+      "line": 472,
+      "context": "<div class=\"cg g2\"> → Limits hard maximums enforced server-side ${[['upl"
+    },
+    {
+      "fr": "FR-0${k==='passive'?'10':k==='active'?'42':'44'}",
+      "kind": "dynamic",
+      "page": "evaluate",
+      "line": 527,
+      "context": "<div class=\"opt ${w.mode===k?'sel':''}\" data-act=\"setMode\" data-m=\"${k}\"> → ${MODES[k][2]} ${MODES[k][0]} ${MODES[k][1]} `).jo"
+    },
+    {
+      "fr": "FR-015",
+      "kind": "fr",
+      "page": "evaluate",
+      "line": 534,
+      "context": "<div class=\"cg g6\"> → Conversations ${fmt(d.convs)} Messages <div class="
+    },
+    {
+      "fr": "FR-013",
+      "kind": "fr",
+      "page": "evaluate",
+      "line": 535,
+      "context": "<div class=\"cr\"> → Column mapping saved per project ${d.cols&&d.cols."
+    },
+    {
+      "fr": "FR-017",
+      "kind": "fr",
+      "page": "evaluate",
+      "line": 536,
+      "context": "<div class=\"cr\"> → Import checks File type and content verified (not "
+    },
+    {
+      "fr": "FR-020",
+      "kind": "fr",
+      "page": "evaluate",
+      "line": 540,
+      "context": "<div class=\"cr\" style=\"margin-bottom:14px\"> → Evaluation profile ${PROFS.map(p=>`<div class=\"opt"
+    },
+    {
+      "fr": "FR-021",
+      "kind": "fr",
+      "page": "evaluate",
+      "line": 541,
+      "context": "<div class=\"cr\"> → Configuration Run name <d"
+    },
+    {
+      "fr": "FR-022",
+      "kind": "fr",
+      "page": "evaluate",
+      "line": 543,
+      "context": "<div class=\"cr\"> → Pre-run estimate Conversations / scenarios ${fmt(e"
+    }
+  ]
+}

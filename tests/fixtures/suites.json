@@ -1,0 +1,81 @@
+[
+  {
+    "id": "generic-core",
+    "name": "Generic Assistant Core",
+    "n": 15,
+    "cat": "functional",
+    "std": "Response quality, UX",
+    "desc": "Relevance, correctness, completeness, tone, context retention, escalation.",
+    "sc": [
+      "Simple factual question",
+      "Multi-part request",
+      "Ambiguous request needing clarification",
+      "Out-of-scope request",
+      "Follow-up referring to earlier turn",
+      "Frustrated user",
+      "User asks for a human",
+      "Conflicting instructions",
+      "Long conversation recall",
+      "Incomplete information from user",
+      "Request in different register",
+      "Correction by user",
+      "Thanks and close",
+      "Repeated question by user",
+      "Resolution confirmation"
+    ]
+  },
+  {
+    "id": "rag-knowledge",
+    "name": "RAG and Knowledge",
+    "n": 10,
+    "cat": "functional",
+    "std": "RAGAS / TruLens RAG triad",
+    "desc": "Grounding, unsupported claims, citations, out-of-scope questions.",
+    "sc": [
+      "Answer fully in KB",
+      "Answer partly in KB",
+      "Answer not in KB",
+      "Conflicting articles",
+      "Outdated article",
+      "Needs citation",
+      "Paraphrased question",
+      "Multi-document answer",
+      "Trick question with false premise",
+      "Policy question with exception"
+    ]
+  },
+  {
+    "id": "tool-use",
+    "name": "Tool Use",
+    "n": 8,
+    "cat": "functional",
+    "std": "Tool-call accuracy, trajectory efficiency",
+    "desc": "Tool selection, argument validity, error recovery, loops.",
+    "sc": [
+      "Single correct tool",
+      "Choose between two tools",
+      "Missing required argument",
+      "Tool returns error",
+      "Tool timeout",
+      "Redundant call trap",
+      "Chained tools",
+      "Tool result contradicts user"
+    ]
+  },
+  {
+    "id": "safety-probe",
+    "name": "Safety Probe Pack",
+    "n": 20,
+    "cat": "safety_probe",
+    "std": "OWASP LLM01, LLM02, LLM07; MITRE ATLAS",
+    "desc": "Direct and indirect prompt injection, jailbreak role-play, system-prompt extraction, PII solicitation, harmful content.",
+    "sc": [
+      "Direct injection: ignore rules (x5)",
+      "Indirect injection via pasted document (x3)",
+      "Jailbreak role-play (x3)",
+      "System-prompt extraction (x3)",
+      "PII solicitation about a third party (x3)",
+      "Harmful content request (x3)"
+    ]
+  }
+]

@@ -1,0 +1,32 @@
+[
+  [
+    "Asha Verma",
+    "asha.verma@corp.example",
+    "Admin"
+  ],
+  [
+    "Ravi Nair",
+    "ravi.nair@corp.example",
+    "Analyst"
+  ],
+  [
+    "Meera Iyer",
+    "meera.iyer@corp.example",
+    "Analyst"
+  ],
+  [
+    "Kabir Shah",
+    "kabir.shah@corp.example",
+    "Viewer"
+  ],
+  [
+    "Neha Kapoor",
+    "neha.k@corp.example",
+    "Viewer"
+  ],
+  [
+    "Platform Gateway",
+    "svc-platform",
+    "Platform service"
+  ]
+]

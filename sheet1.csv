@@ -1,0 +1,52 @@
+﻿Transcript 01  |  2026-09-01  09:54:18 IST  |  Interested + Frustrated  |  Hindi,,,,,,
+,,,,,,
+Interaction ID,20260901/7e3d8198-09:54:18-6e7c8326,,,,,
+Date,2026-09-01,,,,,
+Time (IST),09:54:18,,,,,
+Duration,03:42,,,,,
+Lead Tag,Interested,,,,,
+Sentiment,Frustrated,,,,,
+Final Disposition,Call later,,,,,
+Appointment Date,06/09/2026,,,,,
+Interest Status,Interested,,,,,
+Complaint Raised,Vehicle not fixed properly,,,,,
+Customer Name,Nowshath,,,,,
+Phone (masked),+91******8328,,,,,
+Dealer,Popular Vehicles & Services Limited,,,,,
+City,CHENNAI,,,,,
+Base Campaign / Iteration,2026-09-01 / iter 1,,,,,
+Initial Language,Hindi,,,,,
+Recording,Play recording,,,,,
+,,,,,,
+Turn,Time,Speaker,Lang,State,Content (original),English
+1,00:00,Bot,Hindi,start,"Hello, मैं Maruti Suzuki से बोल रही हूँ। क्या मेरी बात Nowshath जी से हो रही है?","Hello, I am calling from Maruti Suzuki. Am I speaking with Nowshath?"
+2,00:06,Customer,UNKNOWN,start,தமிழ்ல பேசு மேடம்,"Speak in Tamil, Madam"
+3,00:08,Bot,Tamil,start,"சரிங்க, நான் தமிழ்லயே பேசுறேன். நீங்க தான் Nowshath ஜி-யா?","Okay, I'll speak in Tamil. Are you Nowshath ji?"
+4,00:13,Customer,UNKNOWN,start,ஆமா ஆமா.,"Yes, yes."
+5,00:14,Bot,Tamil,start,உங்க Eeco கார் service பண்ண வேண்டிய நேரம் வந்திருக்கு. நீங்க servicing பண்ணிக்க ஆசைப்படுறீங்களா?,It's time to service your Eeco car. Would you like to get it serviced?
+6,00:22,Customer,UNKNOWN,start,record ஆ?,A record?
+7,00:23,Bot,Tamil,start,"இல்லங்க, நான் Popular Vehicles & Services Limited-ல இருந்து பேச <interruption>","No, I am speaking from Popular Vehicles & Services Limited"
+8,00:29,Customer,UNKNOWN,start,பாப்புளை ரெண்டு எது எந்த பாப்புளை சாலிகிராமா எங்க?,"Two children, which child is which? Where is Saligramam?"
+9,00:32,Bot,Tamil,start,"நான் Popular Vehicles & Services Limited-ல இருந்து கூப்பிடுறேன். எங்ககிட்ட exact address இப்போ இல்ல, ஆனா எங்க டீம்ல இருக்கவங்க உங்களுக்கு அந்த details-அ share பண்ணுவாங்க. சரி, உங்க கார் servicing பத்தி என்ன நினைக்கிறீங்க?","I am calling from Popular Vehicles & Services Limited. We don't have the exact address now, but people in our team will share those details with you. Okay, what do you think about your car servicing?"
+10,00:47,Customer,UNKNOWN,start,அதான் offer அப்போ நான் விடுறேன் மேடம்.,"That's the offer, then I am giving it, Madam."
+11,00:51,Bot,Tamil,start,"ஆமாங்க, கண்டிப்பா offer இருக்கும்! ஆனா அதுக்கு முன்னாடி, நீங்க servicing பண்ணிக்க ரெடியான்னு சொல்லுங்க, அப்போதான் என்ன offer இருக்குன்னு நான் சொல்ல முடியும். பண்ணிக்கலாமா?","Yes, there will definitely be an offer! But before that, tell me if you are ready for servicing, then only I can tell you what offer there is. Shall we proceed?"
+12,01:05,Customer,UNKNOWN,start,இல்ல messageல வரா நான் அது பார்த்து இது பண்ணிருக்கேன் மேடம். ஓ வரல message வரும். insurance போனோம்ல அப்போ வந்துரும்.,"No, it's not coming in the message. I have checked that and done this, Madam. Oh, it hasn't come, the message will come. We went for insurance, didn't we? It will come then."
+13,01:10,Bot,Tamil,start,"சரிங்க, ஆனா உங்க Eeco கார் service பண்ண வேண்டிய நேரம் வந்திருக்கு. அதனால, நீங்க servicing பண்ணிக்க விருப்பமா இருக்கீங்களா?","Okay, but it's time to service your Eeco car. So, would you like to get it serviced?"
+14,01:18,Customer,UNKNOWN,start,விருப்பம்தான் இருக்கேன். பண்ணனும் பண்ணனும் மேடம்.,"I am willing. I must do it, I must do it, Madam."
+15,01:21,Bot,Tamil,start,ரொம்ப சந்தோஷம்! அப்போ இந்த வாரம் உங்களுக்கு servicing பண்ண convenient-ஆ இருக்குமா?,"Very happy! So, will this week be convenient for you to do servicing?"
+16,01:28,Customer,UNKNOWN,start,இந்த வாரம் இல்ல நெக்ஸ்ட் வீக்ல பாக்கணும்.,"Not this week, need to see next week."
+17,01:32,Bot,Tamil,start,"சரிங்க, புரிஞ்சது. அப்போ next week-ல எந்த date உங்களுக்கு வசதியா இருக்கும்னு சொல்லுங்க, நான் book பண்ணிடுறேன்?","Alright, understood. So, tell me which date next week will be convenient for you, I will book it?"
+18,01:46,Customer,UNKNOWN,start,ஆ சொல்றேன் மேடம். கொஞ்சம் டைட்டா இருக்கு ஃபண்ட். ஃபண்ட் சொல்றேன் மேடம்.,"Oh, I'll tell you, Madam. Funds are a bit tight. I'm talking about the fund, Madam."
+19,01:48,Bot,Tamil,start,"புரியுதுங்க, budget கொஞ்சம் tight-ஆ இருக்குன்னு சொல்றீங்க. பரவாயில்லை, நீங்க எப்போ convenient-ஆ இருக்கும்னு சொல்லுங்க, நான் அந்த date-க்கு book பண்ணிடுறேன்?","I understand, you're saying the budget is a little tight. No problem, tell me when it's convenient for you, I'll book it for that date?"
+20,02:33,Customer,UNKNOWN,start,"எஸ் அதான் நான் கொள்றேன் மேடம். ஓகேங்களா? நீங்க எந்த இடம் தெரியலைங்க உங்களுக்கு? பாப்போம். தாலி கிராமத்துல வண்டி வேணாம் மேடம். ரொம்ப இது ஆகி போச்சு மேடம். ரொம்ப வர்ஸ்ட் ஆகி போச்சு. ஆயில் சர்வீஸ், ஆயில் சர்வீஸ் பண்ணிருந்தேன் மேடம். இன்ஜின் அந்த கிராம் சாஃப்ட் போல்ட் இன்ஜின் அந்த கீழ வருமா? அந்த போல்ட் லூஸ் பண்ணிட்டாங்க. ஆயில் எல்லாம் வேஸ்ட்டா போய் இன்ஜினே இது ஆகி போச்சு மேடம். என்ன பண்றதுன்னு சொல்லுங்க மேடம்.","Yes, that's what I'm saying, Madam. Okay? Which place don't you know? Let's see. Don't want the vehicle in Thali village, Madam. It has become very bad, Madam. It has become very worst. Oil service, I had done oil service, Madam. Engine, that crankshaft bolt, engine, will that come down? They made that"
+21,02:35,Bot,Tamil,start,"நீங்க சொல்றது ரொம்ப கஷ்டமா இருக்கு, ஆயில் leak ஆகி இன்ஜின் பாதிச்சது ரொம்ப வருத்தமா இருக்கு. நான் உங்க complaint-அ கண்டிப்பா note பண்ணி service team-க்கு report பண்றேன். சரி, இப்போ உங்களுக்கு எந்த date-ல appointment book பண்ணனும்னு சொல்லுங்க?","It's very unfortunate to hear what you're saying, that the engine was damaged due to an oil leak. It's very regrettable. I will definitely note your complaint and report it to the service team. Alright, now tell me which date you want to book an appointment for?"
+22,02:50,Customer,UNKNOWN,start,அது வந்து quick சொல்றேன் மேடம்.,"I'll quickly tell you, Madam."
+23,02:52,Bot,Tamil,start,"சரிங்க, நீங்க நிதானமா யோசிச்சு சொல்லுங்க. உங்களுக்கு எந்த date மற்றும் time வசதியா இருக்கும்?","Alright, you think carefully and tell me. Which date and time will be convenient for you?"
+24,03:03,Customer,UNKNOWN,start,ஆ சொல்றேன் மேடம் சண்டே.,"Oh, I will tell Madam on Sunday."
+25,03:05,Bot,Tamil,start,"சரிங்க, செப்டம்பர் 6ஆம் தேதி Sunday உங்களுக்கு வசதியா இருக்குமா?","Alright, would September 6th, Sunday be convenient for you?"
+26,03:13,Customer,UNKNOWN,start,ஆ இந்த வண்டி இல்ல நெக்ஸ்ட் நெக்ஸ்ட் பாக்குறேன்.,"Oh, not this vehicle. I'll look at the next next."
+27,03:15,Bot,Tamil,start,"புரியுதுங்க, அப்போ இந்த date வேண்டாம்னு சொல்றீங்க. சரி, உங்களுக்கு வேற எந்த date அல்லது time வசதியா இருக்கும்னு சொல்லுங்க?","I understand, so you are saying you don't want this date. Okay, please tell me which other date or time would be convenient for you?"
+28,03:23,Customer,UNKNOWN,start,நான் சொல்றேன் மேடம்.,"I will tell, Madam."
+29,03:25,Bot,Tamil,start,"சரிங்க, நீங்க யோசிச்சு சொல்லுங்க. உங்களுக்கு எந்த date convenient-ஆ இருக்கும்?","Alright, you think about it and tell me. Which date would be convenient for you?"
+30,03:33,Customer,UNKNOWN,start,சொல்றேன் சொல்றேன் மேடம். நான் இன்னொரு கால் வருது அப்புறமா பண்றேன் மேடம்.,"I'll tell you, I'll tell you, Madam. I'm getting another call, I'll do it later, Madam."
+31,00:00,Bot,Tamil,start,"சரிங்க, நீங்க busy-ஆ இருக்கீங்கன்னு புரியுது. நான் உங்களுக்கு நாளைக்கு இதே நேரத்துக்கு call பண்ணட்டுமா?","Okay, I understand you're busy. Shall I call you tomorrow at the same time?"

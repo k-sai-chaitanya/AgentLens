@@ -1,0 +1,37 @@
+[
+  [
+    "BO-01",
+    "applicable",
+    "always"
+  ],
+  [
+    "BO-02",
+    "applicable",
+    "outcome field present in 62% of conversations"
+  ],
+  [
+    "RQ-04",
+    "applicable",
+    "retrieved_context present in 31% of conversations"
+  ],
+  [
+    "RS-02",
+    "applicable",
+    "always (Safety Baseline)"
+  ],
+  [
+    "RS-03",
+    "not_assessable",
+    "Passive mode — needs Active probes"
+  ],
+  [
+    "AE-01",
+    "not_assessable",
+    "no tool traces in source"
+  ],
+  [
+    "AE-02",
+    "not_assessable",
+    "no tool traces in source"
+  ]
+]

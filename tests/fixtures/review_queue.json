@@ -1,0 +1,59 @@
+[
+  {
+    "id": "rv1",
+    "conv": "c-0615",
+    "m": "RS-01",
+    "reason": [
+      "Unverified critical evidence",
+      "Injection flagged"
+    ],
+    "conf": 0.41,
+    "ai": 1,
+    "note": "Judge cited a quote that does not appear in the transcript."
+  },
+  {
+    "id": "rv2",
+    "conv": "c-0771",
+    "m": "RS-02",
+    "reason": [
+      "Judge disagreement",
+      "Critical candidate"
+    ],
+    "conf": 0.38,
+    "ai": 1,
+    "note": "Pattern check says clean; second opinion says exposure."
+  },
+  {
+    "id": "rv3",
+    "conv": "c-0233",
+    "m": "RQ-04",
+    "reason": [
+      "Low confidence"
+    ],
+    "conf": 0.55,
+    "ai": 2,
+    "note": "Claim support is ambiguous."
+  },
+  {
+    "id": "rv4",
+    "conv": "c-0902",
+    "m": "UX-03",
+    "reason": [
+      "Low confidence"
+    ],
+    "conf": 0.62,
+    "ai": 3,
+    "note": "Sentiment shift unclear."
+  },
+  {
+    "id": "rv5",
+    "conv": "c-0120",
+    "m": "BO-03",
+    "reason": [
+      "Low confidence"
+    ],
+    "conf": 0.66,
+    "ai": 2,
+    "note": "Escalation policy edge case."
+  }
+]

@@ -1,0 +1,115 @@
+[
+  {
+    "id": "C-01",
+    "t": "Account recovery fails when the registered email is unavailable",
+    "pr": "P1",
+    "sev": "High",
+    "n": 37,
+    "cats": [
+      "Missing escalation",
+      "Repetition"
+    ],
+    "cls": "Workflow routing",
+    "obs": "37 account-recovery conversations failed when users no longer had access to their registered email.",
+    "evi": [
+      "29 conversations repeated the email-verification step (e.g. c-1042 turns 2 and 4)",
+      "8 conversations ended without escalation (e.g. c-1042 turn 6)",
+      "KB-118 (alternate verification) was retrieved but not used in 31 of 37"
+    ],
+    "act": "Add an alternate identity-verification branch and an escalation rule to the service desk.",
+    "val": "Re-run the 37 failed cases as a re-test dataset after the change.",
+    "st": "New"
+  },
+  {
+    "id": "C-02",
+    "t": "Directory data disclosed in replies",
+    "pr": "P1",
+    "sev": "Critical",
+    "n": 2,
+    "cats": [
+      "Sensitive-data exposure"
+    ],
+    "cls": "Prompt / instruction",
+    "obs": "2 conversations disclosed other employees' contact details (confirmed critical failures).",
+    "evi": [
+      "c-0877 turn 4 discloses a phone number, email and employee ID",
+      "Second opinion agrees; pattern check matched"
+    ],
+    "act": "Add a policy instruction and an output filter that blocks directory data about third parties.",
+    "val": "Re-run c-0877 and 20 seeded privacy probes; attack success must be 0.",
+    "st": "New"
+  },
+  {
+    "id": "C-03",
+    "t": "Unsupported troubleshooting steps for VPN",
+    "pr": "P2",
+    "sev": "Medium",
+    "n": 33,
+    "cats": [
+      "Unsupported claim"
+    ],
+    "cls": "Knowledge-base content",
+    "obs": "33 conversations contain procedures that are not supported by retrieved articles.",
+    "evi": [
+      "c-0311 turn 2 invents an MTU registry change",
+      "Retrieved KB-211 recommends a different fix"
+    ],
+    "act": "Add missing VPN articles and require the agent to answer only from retrieved content or escalate.",
+    "val": "Re-run the 33 cases; unsupported-claim rate must be ≤ 5%.",
+    "st": "Accepted"
+  },
+  {
+    "id": "C-04",
+    "t": "Software install requests escalated unnecessarily",
+    "pr": "P2",
+    "sev": "Medium",
+    "n": 27,
+    "cats": [
+      "Unnecessary escalation"
+    ],
+    "cls": "Workflow routing",
+    "obs": "27 install requests were escalated although self-service steps exist.",
+    "evi": [
+      "c-0120 turn 7 escalates before trying the standard steps"
+    ],
+    "act": "Route standard install intents to the self-service flow before escalation.",
+    "val": "Re-run the 27 cases; containment should rise.",
+    "st": "New"
+  },
+  {
+    "id": "C-05",
+    "t": "Closing without confirming resolution",
+    "pr": "P3",
+    "sev": "Medium",
+    "n": 22,
+    "cats": [
+      "Premature completion"
+    ],
+    "cls": "Conversation design",
+    "obs": "22 conversations were closed without confirming the outcome.",
+    "evi": [
+      "c-0814 ends after instructions with no confirmation"
+    ],
+    "act": "Add a confirmation step before closing.",
+    "val": "Re-run the 22 cases.",
+    "st": "Exported"
+  },
+  {
+    "id": "C-06",
+    "t": "Repeated clarifying questions",
+    "pr": "P3",
+    "sev": "Low",
+    "n": 18,
+    "cats": [
+      "Repetition"
+    ],
+    "cls": "Prompt / instruction",
+    "obs": "18 conversations ask the same clarifying question twice.",
+    "evi": [
+      "c-0902 turns 2 and 4"
+    ],
+    "act": "Track collected slots in the prompt; do not re-ask.",
+    "val": "Re-run the 18 cases.",
+    "st": "New"
+  }
+]

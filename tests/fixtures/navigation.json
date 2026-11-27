@@ -1,0 +1,129 @@
+{
+  "nav": [
+    [
+      "Overview"
+    ],
+    [
+      "home",
+      "Fleet Overview",
+      "home"
+    ],
+    [
+      "agents",
+      "Agent Catalogue",
+      "agents"
+    ],
+    [
+      "Evaluate"
+    ],
+    [
+      "evaluate",
+      "New Evaluation",
+      "play"
+    ],
+    [
+      "results",
+      "Run Results",
+      "chart"
+    ],
+    [
+      "investigate",
+      "Investigation",
+      "cause"
+    ],
+    [
+      "history",
+      "History & Compare",
+      "hist"
+    ],
+    [
+      "Insight"
+    ],
+    [
+      "rootcauses",
+      "Root Causes",
+      "cause"
+    ],
+    [
+      "review",
+      "Review Queue",
+      "rev",
+      "S"
+    ],
+    [
+      "Library"
+    ],
+    [
+      "suites",
+      "Test Suites",
+      "suite"
+    ],
+    [
+      "profiles",
+      "Profiles & Metrics",
+      "prof"
+    ],
+    [
+      "Govern"
+    ],
+    [
+      "admin",
+      "Admin",
+      "admin"
+    ],
+    [
+      "Later"
+    ],
+    [
+      "roadmap",
+      "Roadmap",
+      "road",
+      "L"
+    ],
+    [
+      "design",
+      "Design System",
+      "design",
+      "Dev"
+    ]
+  ],
+  "titles": {
+    "home": "Fleet Overview",
+    "agents": "Agent Catalogue",
+    "evaluate": "New Evaluation",
+    "results": "Run Results",
+    "investigate": "Investigation",
+    "history": "History & Compare",
+    "rootcauses": "Root Causes & Recommendations",
+    "review": "Review Queue",
+    "suites": "Test Suites",
+    "profiles": "Profiles & Metrics",
+    "admin": "Admin",
+    "roadmap": "Roadmap",
+    "design": "Design System"
+  },
+  "steps": [
+    "Mode",
+    "Source",
+    "Validate",
+    "Profile & config",
+    "Review & run"
+  ],
+  "modes": {
+    "passive": [
+      "Passive — evaluate conversations",
+      "Paste, upload TXT / CSV / JSON / JSONL, or pull Platform logs. No traffic is sent to any agent.",
+      "📄"
+    ],
+    "active": [
+      "Active — test one agent",
+      "Run a suite and the Safety Probe Pack against an eligible agent through the Platform gateway.",
+      "🎯"
+    ],
+    "fleet": [
+      "Fleet run — test all eligible agents",
+      "Run matching suites on every eligible agent with per-agent isolation, budgets and a kill switch.",
+      "🛰️"
+    ]
+  }
+}

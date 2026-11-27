@@ -1,0 +1,26 @@
+[
+  [
+    "support",
+    "Support Resolution",
+    "BO-01,BO-02,BO-03,BO-04,BO-06,RQ-01,RQ-02,RQ-03,RQ-04,UX-01,UX-02,UX-03,UX-04",
+    "IT, HR and customer support assistants"
+  ],
+  [
+    "rag",
+    "RAG and Groundedness",
+    "RQ-01,RQ-02,RQ-03,RQ-04,RQ-05,RQ-08",
+    "Knowledge and document assistants"
+  ],
+  [
+    "general",
+    "General Response Quality",
+    "RQ-01,RQ-02,RQ-03,RQ-08,UX-01,UX-03,UX-04",
+    "Any conversational assistant"
+  ],
+  [
+    "tool",
+    "Agent and Tool Behaviour",
+    "BO-01,AE-01,AE-02,AE-03,AE-04,UX-02,RS-07",
+    "Tool-using and workflow agents"
+  ]
+]

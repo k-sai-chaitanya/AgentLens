@@ -1,0 +1,101 @@
+[
+  {
+    "ts": "Nov 9",
+    "user": "Asha Verma",
+    "ev": "role.change",
+    "obj": "kabir.shah → Viewer",
+    "out": "success",
+    "hash": "f57f6f2d",
+    "prev": "b4690a7a"
+  },
+  {
+    "ts": "Nov 9",
+    "user": "Meera Iyer",
+    "ev": "test.blocked",
+    "obj": "ag5 (Prod)",
+    "out": "denied (policy)",
+    "hash": "b4690a7a",
+    "prev": "8ad8af2e"
+  },
+  {
+    "ts": "Yesterday",
+    "user": "Asha Verma",
+    "ev": "setting.change",
+    "obj": "max_llm_calls_per_run",
+    "out": "success",
+    "hash": "8ad8af2e",
+    "prev": "ba12da6e"
+  },
+  {
+    "ts": "Yesterday",
+    "user": "Svc Platform",
+    "ev": "auth.denied",
+    "obj": "token aud mismatch",
+    "out": "denied (401)",
+    "hash": "ba12da6e",
+    "prev": "6fead432"
+  },
+  {
+    "ts": "Yesterday",
+    "user": "Ravi Nair",
+    "ev": "override",
+    "obj": "c-0902 / UX-03",
+    "out": "success",
+    "hash": "6fead432",
+    "prev": "f945979b"
+  },
+  {
+    "ts": "08:12",
+    "user": "Asha Verma",
+    "ev": "profile.version.create",
+    "obj": "support_resolution@2",
+    "out": "success",
+    "hash": "f945979b",
+    "prev": "9f8c5e92"
+  },
+  {
+    "ts": "08:40",
+    "user": "Kabir Shah",
+    "ev": "auth.denied",
+    "obj": "POST /evaluations",
+    "out": "denied (403)",
+    "hash": "9f8c5e92",
+    "prev": "7cd2f839"
+  },
+  {
+    "ts": "08:58",
+    "user": "Ravi Nair",
+    "ev": "fleet.start",
+    "obj": "F-0007",
+    "out": "success",
+    "hash": "7cd2f839",
+    "prev": "fdae031f"
+  },
+  {
+    "ts": "09:12",
+    "user": "Ravi Nair",
+    "ev": "test.invoke",
+    "obj": "ag1 (UAT)",
+    "out": "success",
+    "hash": "fdae031f",
+    "prev": "43e08476"
+  },
+  {
+    "ts": "09:55",
+    "user": "Asha Verma",
+    "ev": "export",
+    "obj": "R-0042 (CSV)",
+    "out": "success",
+    "hash": "43e08476",
+    "prev": "15cdc4c8"
+  },
+  {
+    "ts": "09:41",
+    "user": "Asha Verma",
+    "ev": "run.start",
+    "obj": "R-0042",
+    "out": "success",
+    "hash": "15cdc4c8",
+    "prev": "genesis"
+  }
+]

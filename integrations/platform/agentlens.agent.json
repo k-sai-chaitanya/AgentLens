@@ -1,0 +1,42 @@
+{
+  "id": "agentlens",
+  "name": "AgentLens",
+  "category": "insights",
+  "hue": 172,
+  "short": "Judges every conversation. Cites the turn.",
+  "job": "Reviews completed conversations against versioned rubrics, scores them with a panel of judges, verifies every citation and returns a verdict with coverage.",
+  "makes": [
+    "Scorecard",
+    "Evidence report",
+    "Calibration report"
+  ],
+  "works_with": [
+    "Platform conversations",
+    "Uploaded files"
+  ],
+  "permissions": [
+    {
+      "name": "Read platform conversations",
+      "description": "Completed conversations in the authorised workspace, bounded by time and agent",
+      "access": "read"
+    },
+    {
+      "name": "Read platform runs and traces",
+      "description": "Run and step detail used to enrich a conversation",
+      "access": "read"
+    },
+    {
+      "name": "Write evaluation records",
+      "description": "Only AgentLens's own masked copy, findings and reviews",
+      "access": "write"
+    },
+    {
+      "name": "Link back to the platform",
+      "description": "Deep links to the platform run/step view. No platform data is modified",
+      "access": "read"
+    }
+  ],
+  "idle": "Ready to evaluate a completed conversation",
+  "approval": "Approve evaluation report",
+  "entry": "/"
+}
