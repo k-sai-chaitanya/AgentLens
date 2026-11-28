@@ -449,7 +449,7 @@ async function viewOverview() {
       <section class="panel">
         <div class="panel-head"><div><h2>How a run works</h2><p>Passive by construction: the engine only reads what was already said.</p></div></div>
         <ol class="pipeline">
-          <li><span class="n">01</span><div><b>Source</b><span>Paste text, upload TXT/CSV/JSON/JSONL, or pull a bounded platform conversation.</span></div></li>
+          <li><span class="n">01</span><div><b>Source</b><span>Paste text, upload TXT / CSV / JSON / JSONL / XLSX, or pull a bounded platform conversation.</span></div></li>
           <li><span class="n">02</span><div><b>Mask</b><span>PII is replaced before any model call; the masked copy is what the judges read.</span></div></li>
           <li><span class="n">03</span><div><b>Route</b><span>Metrics are selected by what the source actually supports. Missing capability is “not assessable”, never guessed.</span></div></li>
           <li><span class="n">04</span><div><b>Judge</b><span>Deterministic checks run first; LLM judges score the remaining families against the rubric.</span></div></li>
@@ -506,7 +506,7 @@ function modeStep() {
   return `<div class="mode-grid">
     <article class="mode-card on">
       <span class="mode-icon">${icon('layers')}</span>
-      <div><h3>Passive — evaluate conversations</h3><p>Paste, upload TXT / CSV / JSON / JSONL, or pull Platform logs. No traffic is sent to any agent.</p></div>
+      <div><h3>Passive — evaluate conversations</h3><p>Paste, upload TXT / CSV / JSON / JSONL / XLSX, or pull Platform logs. No traffic is sent to any agent.</p></div>
       <span class="pill ok">Selected</span>
     </article>
     <article class="mode-card off">
@@ -562,7 +562,7 @@ function uploadPanel(form) {
   return `<div class="wiz-grid">
     <div class="source-main">
       <label class="dz" id="dz" for="evFile">
-        <input type="file" id="evFile" accept=".txt,.csv,.json,.jsonl" hidden>
+        <input type="file" id="evFile" accept=".txt,.csv,.json,.jsonl,.xlsx" hidden>
         <span class="dz-icon" aria-hidden="true">↑</span>
         <b>Drop a file here or click to choose</b>
         <span class="dz-sub">.txt · .csv · .json · .jsonl — max 10 MB — UTF-8 only</span>
@@ -577,9 +577,9 @@ function uploadPanel(form) {
     </div>
     <aside class="panel accepted-panel">
       <h3>Accepted &amp; rejected</h3>
-      <p class="detect-note"><span class="up">Accepted:</span> paste, TXT, CSV, JSON, JSONL</p>
+      <p class="detect-note"><span class="up">Accepted:</span> paste, TXT, CSV, JSON, JSONL, XLSX</p>
       <p class="detect-note"><span class="up">CSV layouts:</span> canonical columns (conversation_id, role, message) or a transcript export (metadata preamble + Speaker / Content).</p>
-      <p class="detect-note"><span class="dn">Rejected (415):</span> PDF, DOCX, XLSX, audio, video, images, archives, HTML, XML, executables</p>
+      <p class="detect-note"><span class="dn">Rejected (415):</span> PDF, DOCX, audio, video, images, archives, HTML, XML, executables</p>
       <p class="detect-note">Why: each parser is attack surface; the Platform export is already structured.</p>
     </aside>
   </div>`;
@@ -756,6 +756,21 @@ function readFileText(file) {
     reader.readAsText(file, 'utf-8');
   });
 }
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result || new ArrayBuffer(0));
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      resolve(btoa(binary));
+    };
+    reader.onerror = () => reject(new Error('The file could not be read.'));
+    reader.readAsArrayBuffer(file);
+  });
+}
 
 function syncPlatformRange(agent) {
   const range = defaultRange(agent);
@@ -828,7 +843,7 @@ async function uploadFile(file) {
   const suffix = (name.split('.').pop() || '').toLowerCase();
   form.upload = null;
   form.uploadError = null;
-  if (!['txt', 'csv', 'json', 'jsonl'].includes(suffix)) {
+  if (!['txt', 'csv', 'json', 'jsonl', 'xlsx'].includes(suffix)) {
     form.uploadError = `HTTP 415 — .${suffix || '?'} files are not accepted. AgentLens only parses text-based TXT, CSV, JSON and JSONL to keep the parser attack surface small.`;
     render();
     return;
@@ -838,15 +853,20 @@ async function uploadFile(file) {
     render();
     return;
   }
-  let text;
+  let text = '';
+  let dataBase64 = null;
   try {
-    text = await readFileText(file);
+    if (suffix === 'xlsx') {
+      dataBase64 = await readFileBase64(file);
+    } else {
+      text = await readFileText(file);
+    }
   } catch (error) {
     form.uploadError = error.message;
     render();
     return;
   }
-  if (text.includes('\u0000')) {
+  if (dataBase64 === null && text.includes('\u0000')) {
     form.uploadError = 'HTTP 415 — binary content detected. The extension does not match the file contents.';
     render();
     return;
@@ -856,7 +876,7 @@ async function uploadFile(file) {
   try {
     const summary = await api('/uploads', {
       method: 'POST',
-      body: JSON.stringify({ name, text }),
+      body: JSON.stringify(dataBase64 === null ? { name, text } : { name, data_base64: dataBase64 }),
     });
     form.upload = summary;
     form.uploading = null;

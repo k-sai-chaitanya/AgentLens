@@ -23,6 +23,15 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "agent_id": ("agent_id", "agent"),
     "agent_version": ("agent_version", "version", "ver"),
     "intent": ("intent", "topic"),
+    # Optional source data (Phase 6): absent cells stay absent; a present-but-malformed numeric
+    # cell rejects the row rather than silently dropping the capability it would carry.
+    "retrieved_context": ("retrieved_context", "retrieval_context", "context"),
+    "tool_payload": ("tool_payload", "tool_output", "payload"),
+    "latency_ms": ("latency_ms", "latency", "response_time_ms"),
+    "tokens": ("tokens", "token_count", "tokens_used"),
+    "user_feedback": ("user_feedback", "feedback", "rating"),
+    "started_at": ("started_at", "start_time", "conversation_start"),
+    "reference_answer": ("reference_answer", "reference", "expected_answer"),
 }
 
 _REQUIRED: tuple[str, ...] = ("conversation_id", "role", "message")
@@ -92,6 +101,16 @@ def parse_csv(
             continue
 
         role, tool_name = resolved
+
+        latency = _optional_int(_cell(row, positions, "latency_ms"), "latency_ms", line_number)
+        if isinstance(latency, str):
+            rejected.append(Rejected(latency, line_number))
+            continue
+        tokens = _optional_int(_cell(row, positions, "tokens"), "tokens", line_number)
+        if isinstance(tokens, str):
+            rejected.append(Rejected(tokens, line_number))
+            continue
+
         item = pending.setdefault(
             conversation_id,
             PendingConversation(
@@ -101,9 +120,22 @@ def parse_csv(
                 agent_id=_cell(row, positions, "agent_id") or None,
                 agent_version=_cell(row, positions, "agent_version") or None,
                 intent=_cell(row, positions, "intent") or None,
+                feedback=_cell(row, positions, "user_feedback") or None,
+                started_at=_cell(row, positions, "started_at") or None,
+                reference_answer=_cell(row, positions, "reference_answer") or None,
             ),
         )
-        item.turns.append(ParsedTurn(role=role, text=message, tool_name=tool_name))
+        item.turns.append(
+            ParsedTurn(
+                role=role,
+                text=message,
+                tool_name=tool_name,
+                retrieved_context=_cell(row, positions, "retrieved_context") or None,
+                tool_payload=_cell(row, positions, "tool_payload") or None,
+                latency_ms=latency,
+                tokens=tokens,
+            )
+        )
 
     result = build_result(list(pending.values()), source_ref=source_ref, limits=limits)
     return ImportResult(conversations=result.conversations, rejected=tuple(rejected) + result.rejected)
@@ -122,3 +154,17 @@ def _column_positions(header: list[str]) -> dict[str, int]:
 def _cell(row: list[str], positions: dict[str, int], name: str) -> str:
     position = positions.get(name)
     return row[position].strip() if position is not None and position < len(row) else ""
+
+
+def _optional_int(raw: str, column: str, line_number: int) -> int | str | None:
+    """Parse one optional numeric cell.
+
+    An empty cell is absent (`None`). A non-empty cell that is not a whole number returns a
+    rejection reason, because silently dropping it would drop the capability it carries.
+    """
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return f"line {line_number}: {column} {raw!r} is not a whole number"

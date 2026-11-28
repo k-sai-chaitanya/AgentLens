@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from agentlens.domain.conversation import Role
+from agentlens.domain.conversation import Role, SourceKind
 from agentlens.ingest.build import PendingConversation, build_result
 from agentlens.ingest.normalize import ParsedTurn
 from agentlens.ingest.report import ImportResult, IngestError, Limits, Rejected
@@ -54,7 +54,12 @@ def parse_text(
             rejected.append(Rejected(f"conversation {conversation_id!r}: {error}", start_line))
             continue
         pending.append(
-            PendingConversation(conversation_id=conversation_id, turns=turns, source_line=start_line)
+            PendingConversation(
+                conversation_id=conversation_id,
+                turns=turns,
+                source_line=start_line,
+                source=SourceKind.PASTE,
+            )
         )
 
     result = build_result(pending, source_ref=source_ref, limits=limits)

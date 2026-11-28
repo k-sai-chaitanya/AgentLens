@@ -41,6 +41,8 @@ class MaskedTurn:
     role: str
     display_text: str
     analysis_text: str
+    retrieved_context_display: str | None = None
+    retrieved_context_analysis: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,19 +228,36 @@ def mask_text(text: str) -> tuple[str, str, Mapping[str, int]]:
 
 
 def mask(conversation: Conversation) -> MaskedConversation:
-    """Mask every turn of a conversation, keeping ordinals consistent across turns."""
+    """Mask every turn of a conversation, keeping ordinals consistent across turns.
+
+    A turn's retrieved context is masked through the same span map and ordinal counters as its
+    text, so the same value keeps the same placeholder in both, and the merged `counts` include
+    entities found only in context.
+    """
     next_ordinal: dict[str, int] = {}
     seen: dict[tuple[str, str], int] = {}
     counts: dict[str, int] = {}
     turns: list[MaskedTurn] = []
     for turn in conversation.turns:
         display, analysis = _render(turn.text, find_spans(turn.text), next_ordinal, seen, counts)
+        context_display: str | None = None
+        context_analysis: str | None = None
+        if turn.retrieved_context:
+            context_display, context_analysis = _render(
+                turn.retrieved_context,
+                find_spans(turn.retrieved_context),
+                next_ordinal,
+                seen,
+                counts,
+            )
         turns.append(
             MaskedTurn(
                 index=turn.index,
                 role=turn.role.value,
                 display_text=display,
                 analysis_text=analysis,
+                retrieved_context_display=context_display,
+                retrieved_context_analysis=context_analysis,
             )
         )
     return MaskedConversation(

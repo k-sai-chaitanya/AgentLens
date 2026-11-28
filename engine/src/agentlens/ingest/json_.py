@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from agentlens.domain.conversation import Role
+from agentlens.domain.conversation import Role, SourceKind
 from agentlens.ingest.build import PendingConversation, build_result
 from agentlens.ingest.normalize import ParsedTurn
 from agentlens.ingest.report import ImportResult, IngestError, Limits, Rejected
@@ -132,7 +132,36 @@ def _parse_object(
             return f"message {position}: empty content"
         if role is Role.TOOL:
             tool_name = str(message.get("name") or tool_name or "tool")
-        turns.append(ParsedTurn(role=role, text=text, tool_name=tool_name))
+
+        latency = _optional_int(message.get("latency_ms"), f"message {position} latency_ms")
+        if isinstance(latency, str):
+            return latency
+        tokens = _optional_int(message.get("tokens"), f"message {position} tokens")
+        if isinstance(tokens, str):
+            return tokens
+
+        turns.append(
+            ParsedTurn(
+                role=role,
+                text=text,
+                tool_name=tool_name,
+                retrieved_context=_optional_str(message.get("retrieved_context")),
+                tool_payload=_optional_str(message.get("tool_payload") or message.get("tool_output")),
+                latency_ms=latency,
+                tokens=tokens,
+            )
+        )
+
+    source_raw = obj.get("source")
+    if source_raw is None:
+        source = SourceKind.UPLOAD
+    elif not isinstance(source_raw, str):
+        return f"source must be a string, got {source_raw!r}"
+    else:
+        try:
+            source = SourceKind(source_raw)
+        except ValueError:
+            return f"unknown source {source_raw!r}"
 
     conversation_id = str(obj.get("conversation_id") or obj.get("id") or obj.get("session_id") or fallback_id)
     return PendingConversation(
@@ -142,6 +171,12 @@ def _parse_object(
         agent_id=_optional_str(obj.get("agent_id") or obj.get("agent")),
         agent_version=_optional_str(obj.get("agent_version") or obj.get("version")),
         intent=_optional_str(obj.get("intent") or obj.get("topic")),
+        source=source,
+        platform_run_id=_optional_str(obj.get("platform_run_id") or obj.get("run_id")),
+        platform_trace_id=_optional_str(obj.get("platform_trace_id") or obj.get("trace_id")),
+        feedback=_optional_str(obj.get("feedback")),
+        reference_answer=_optional_str(obj.get("reference_answer") or obj.get("reference")),
+        started_at=_optional_str(obj.get("started_at")),
     )
 
 
@@ -161,3 +196,16 @@ def _message_text(message: dict[str, Any]) -> str | None:
 
 def _optional_str(value: Any) -> str | None:
     return str(value) if value not in (None, "") else None
+
+
+def _optional_int(value: Any, where: str) -> int | str | None:
+    """Parse one optional numeric field.
+
+    Absent (`None`) stays `None`. A present value that is not a whole number returns a
+    rejection reason, because silently dropping it would drop the capability it carries.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return f"{where} {value!r} is not a whole number"
+    return value

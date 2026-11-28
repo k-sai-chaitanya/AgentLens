@@ -91,13 +91,32 @@ class Capabilities:
     ) -> Capabilities:
         """Derive what can be known from ingested conversations.
 
-        Retrieved context, tokens and latency are not part of the canonical model yet, so they stay
-        False here even when a caller has them; pass an explicit Capabilities in that case.
+        Every flag reads a field the adapters carry: a capability is present exactly when some
+        conversation carries the data behind it. Absent data stays False — never assumed. The
+        `active` and `repeated_trials` capabilities are not source data (they come from probe
+        configuration), so they are not derived here; `citations` has no canonical field yet and
+        stays an explicit input.
         """
         items = tuple(conversations)
         tool_trace = any(turn.role is Role.TOOL for conversation in items for turn in conversation.turns)
         multi_turn = any(len(conversation.user_turns) >= 2 for conversation in items)
-        return cls(mode=mode, tool_trace=tool_trace, multi_turn=multi_turn)
+        return cls(
+            mode=mode,
+            retrieved_context=any(
+                turn.retrieved_context for conversation in items for turn in conversation.turns
+            ),
+            tool_trace=tool_trace,
+            user_feedback=any(conversation.feedback for conversation in items),
+            session_timestamps=any(conversation.started_at for conversation in items),
+            reference=any(conversation.reference_answer for conversation in items),
+            multi_turn=multi_turn,
+            latency=any(
+                turn.latency_ms is not None for conversation in items for turn in conversation.turns
+            ),
+            tokens=any(
+                turn.tokens is not None for conversation in items for turn in conversation.turns
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)

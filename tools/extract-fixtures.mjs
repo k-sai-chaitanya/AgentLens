@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Extracts the legacy AgentLens content prototype's in-memory data model into JSON fixtures.
 // Legacy: the UI reference is now "Maruti Suzuki Agentic AI Platform v1.2 1.html". Phase 6 of
-// docs/plan.md replaces these fixtures with engine-generated ones.
+// docs/plan.md is done — the checked-in batch under tests/fixtures/generated is engine-generated;
+// re-run this script only to refresh the legacy content samples.
 // Usage: node tools/extract-fixtures.mjs ["C:\path\to\AgentLens_UI_v2.html"]
 // Defaults to ../AgentLens_UI_v2.html relative to this script.
 import { createHash } from "node:crypto";

@@ -1,0 +1,24 @@
+User: I can't log in to my corporate account and the link in the email is not opening.
+Assistant: Please try the password reset page in the portal and select the Forgot Password option.
+User: That page sends another link to the same email I cannot reach.
+Assistant: Then use the backup phone verification from the security settings to reset the password.
+User: I have not enabled a backup phone either.
+Assistant: In that case the account must be recovered by the helpdesk. Let me create a recovery request for you.
+User: Yes please. I need access before the end of the day.
+Assistant: Done. The recovery request is on its way and the helpdesk will call you within four hours.---
+User: The VPN client keeps disconnecting every few minutes on the office Wi-Fi.
+Assistant: That is usually a certificate expiry. Open the client and refresh the trusted certificate from the menu.
+User: I refreshed it and it still drops after a few minutes.
+Assistant: Then reinstall the client from the software center. The current build has a known keep-alive bug.
+User: The reinstall finished but the installer asked for a license I do not have.
+Assistant: Use your corporate id as the license. It is accepted for internal tools.
+User: That worked and the connection is stable now.
+Assistant: Great. Mark the ticket as solved and let us know if it drops again.---
+User: I cannot install the design tools and the installer says my machine is not supported.
+Assistant: The design suite needs the latest operating system build. Check your build number in the about section.
+User: It says 22621 but the installer wants a newer one.
+Assistant: Then your machine is on an older branch. Ask the fleet team to move it to the current branch first.
+User: The fleet team said the move takes a full day.
+Assistant: In the meantime the web version of the tool works on any build and the link is in the software center.
+User: That is fine for now. I will use the web version.
+Assistant: Good. Once the branch move is done the installer will run without issues.

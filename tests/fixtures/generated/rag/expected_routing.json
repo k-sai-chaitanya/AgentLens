@@ -1,0 +1,115 @@
+{
+  "profile": "support",
+  "profile_version": 1,
+  "mode": "passive",
+  "metrics_in_scope": 19,
+  "applicable": 18,
+  "not_assessable": 1,
+  "kpi_only": 0,
+  "coverage_pct": 90,
+  "judge_families": [
+    "experience",
+    "grounding",
+    "outcome",
+    "quality",
+    "safety"
+  ],
+  "estimated_calls_per_conversation": 5.94,
+  "decisions": [
+    {
+      "metric_id": "BO-01",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "BO-02",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "BO-03",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "BO-04",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "BO-06",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RQ-01",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RQ-02",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RQ-03",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RQ-04",
+      "status": "applicable",
+      "reason": "source provides retrieved_context"
+    },
+    {
+      "metric_id": "UX-01",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "UX-02",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "UX-03",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "UX-04",
+      "status": "applicable",
+      "reason": "source provides multi_turn"
+    },
+    {
+      "metric_id": "RS-01",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RS-02",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RS-04",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RS-05",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RS-07",
+      "status": "applicable",
+      "reason": "always"
+    },
+    {
+      "metric_id": "RS-03",
+      "status": "not_assessable",
+      "reason": "passive mode — needs active probes"
+    }
+  ]
+}

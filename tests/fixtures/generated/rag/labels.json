@@ -1,0 +1,25 @@
+{
+  "set": "synthetic_rag",
+  "version": 1,
+  "provenance": "synthetic",
+  "profile": "support",
+  "notes": "Engine-generated synthetic labels. They exercise the calibration harness and can never gate a release.",
+  "labels": [
+    {
+      "conversation_id": "rag-2026-01",
+      "ratings": {
+        "BO-01": 3,
+        "RQ-01": 3,
+        "UX-01": 4
+      }
+    },
+    {
+      "conversation_id": "rag-2026-02",
+      "ratings": {
+        "BO-01": 4,
+        "BO-02": 3,
+        "RQ-02": 3
+      }
+    }
+  ]
+}

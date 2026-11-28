@@ -1,7 +1,20 @@
 {
-  "source": "C:\\AgenLens\\AgentLens_UI_v2.html",
-  "source_bytes": 156159,
-  "source_sha256": "e62a4fd30aa6d3d1296b14c8454168621c760f1eb84795d966664c8264590ec0",
-  "generated_by": "tools/extract-fixtures.mjs",
-  "note": "Fixtures are extracted from the prototype's own constants, after the verdict/coverage rules were made deterministic. Re-run after editing the HTML."
+  "legacy": {
+    "source": "AgentLens_UI_v2.html (retired content prototype)",
+    "source_bytes": 156159,
+    "source_sha256": "e62a4fd30aa6d3d1296b14c8454168621c760f1eb84795d96664c50ec0",
+    "generated_by": "tools/extract-fixtures.mjs (retired)",
+    "note": "Content samples only. Since Phase 6 these are not the engine's expected-value set: the legacy router.json claimed a capability the engine could not derive (RQ-04 with no context field), so it is out of contract."
+  },
+  "generated": {
+    "directory": "generated",
+    "generated_by": "agentlens fixtures (engine/src/agentlens/fixtures.py)",
+    "engine_version": "0.1.0",
+    "seed": 2026,
+    "scenarios": {
+      "support": "plain support transcripts; RQ-04 not assessable by construction",
+      "rag": "grounded conversations carrying retrieved context; RQ-04 assessable by construction"
+    },
+    "note": "Each scenario carries expected_routing.json computed by the engine itself. The parity test re-runs route() over the checked-in sources and requires an exact match, so a fixture cannot claim a capability the engine cannot derive. Regenerate with: agentlens fixtures --run support --out tests/fixtures/generated and --run rag."
+  }
 }

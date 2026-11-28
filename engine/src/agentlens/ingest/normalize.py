@@ -11,16 +11,23 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from agentlens.domain.conversation import Conversation, Role, Turn
+from agentlens.domain.conversation import Conversation, Role, SourceKind, Turn
 
 
 @dataclass(frozen=True, slots=True)
 class ParsedTurn:
-    """A turn as an adapter found it, before indexes are assigned."""
+    """A turn as an adapter found it, before indexes are assigned.
+
+    Optional fields mirror `Turn`; an adapter that did not see the value leaves it `None`.
+    """
 
     role: Role
     text: str
     tool_name: str | None = None
+    retrieved_context: str | None = None
+    tool_payload: str | None = None
+    latency_ms: int | None = None
+    tokens: int | None = None
 
 
 def make_conversation(
@@ -32,6 +39,12 @@ def make_conversation(
     agent_version: str | None = None,
     intent: str | None = None,
     metadata: dict[str, str] | None = None,
+    source: SourceKind = SourceKind.UPLOAD,
+    platform_run_id: str | None = None,
+    platform_trace_id: str | None = None,
+    feedback: str | None = None,
+    reference_answer: str | None = None,
+    started_at: str | None = None,
 ) -> Conversation:
     """Index and validate turns into a `Conversation`.
 
@@ -39,7 +52,16 @@ def make_conversation(
         ValueError: if there are no turns, a turn is empty, or a tool turn has no tool name.
     """
     indexed = tuple(
-        Turn(index=index, role=turn.role, text=turn.text.strip(), tool_name=turn.tool_name)
+        Turn(
+            index=index,
+            role=turn.role,
+            text=turn.text.strip(),
+            tool_name=turn.tool_name,
+            retrieved_context=turn.retrieved_context,
+            tool_payload=turn.tool_payload,
+            latency_ms=turn.latency_ms,
+            tokens=turn.tokens,
+        )
         for index, turn in enumerate(turns, start=1)
     )
     return Conversation(
@@ -50,6 +72,12 @@ def make_conversation(
         agent_version=agent_version,
         intent=intent,
         metadata=metadata or {},
+        source=source,
+        platform_run_id=platform_run_id,
+        platform_trace_id=platform_trace_id,
+        feedback=feedback,
+        reference_answer=reference_answer,
+        started_at=started_at,
     )
 
 

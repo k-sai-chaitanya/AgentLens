@@ -1,9 +1,10 @@
 """Command line entry point.
 
 `ingest` prints the import report; `route` shows what a source can support before a run; `evaluate`
-runs passive evaluation end to end; `calibrate` compares the judge with human labels. Exit codes are
-part of the contract: 0 PASS (or a report with no gate), 1 FAIL, 2 error, 3 import blocked,
-4 INCONCLUSIVE (too little data to decide).
+runs passive evaluation end to end; `calibrate` compares the judge with human labels; `fixtures`
+writes the engine-generated fixture batch. Exit codes are part of the contract: 0 PASS (or a
+report with no gate), 1 FAIL, 2 error, 3 import blocked, 4 INCONCLUSIVE (too little data to
+decide).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from agentlens.domain.labels import load_labelled_set
 from agentlens.domain.rubric import load_rubrics
 from agentlens.domain.scoring import round_half_up
 from agentlens.domain.verdict import Verdict
+from agentlens.fixtures import DEFAULT_SEED, SCENARIOS, write_scenario
 from agentlens.ingest import (
     ImportResult,
     IngestError,
@@ -29,6 +31,7 @@ from agentlens.ingest import (
     parse_json,
     parse_jsonl,
     parse_text,
+    parse_xlsx,
 )
 from agentlens.judges.base import JudgeError, ModelProvider
 from agentlens.judges.panel import JUDGE_NAMES
@@ -52,6 +55,13 @@ _PARSERS: dict[str, Callable[..., ImportResult]] = {
     ".jsonl": parse_jsonl,
 }
 
+#: Binary sources take a path instead of text, so they cannot come through `_PARSERS`.
+_BINARY_PARSERS: dict[str, Callable[..., ImportResult]] = {
+    ".xlsx": parse_xlsx,
+}
+
+_ACCEPTED = ", ".join(sorted({*_PARSERS, *_BINARY_PARSERS}))
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -62,18 +72,18 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
 
     ingest = commands.add_parser("ingest", help="parse a conversation file and print the import report")
-    ingest.add_argument("file", type=Path, help=".txt, .csv, .json or .jsonl")
+    ingest.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl or .xlsx")
     ingest.add_argument("--json", action="store_true", help="print the report as JSON")
     ingest.add_argument("--max-conversations", type=int, default=Limits().max_conversations)
 
     route_parser = commands.add_parser("route", help="show what a source can support under a profile")
-    route_parser.add_argument("file", type=Path, help=".txt, .csv, .json or .jsonl")
+    route_parser.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl or .xlsx")
     route_parser.add_argument("--profile", default="support", help="profile id or path to a YAML file")
     route_parser.add_argument("--mode", choices=[Mode.PASSIVE.value, Mode.ACTIVE.value], default="passive")
     route_parser.add_argument("--json", action="store_true", help="print the routing result as JSON")
 
     evaluate_parser = commands.add_parser("evaluate", help="run passive evaluation and print a scorecard")
-    evaluate_parser.add_argument("file", type=Path, help=".txt, .csv, .json or .jsonl")
+    evaluate_parser.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl or .xlsx")
     evaluate_parser.add_argument("--profile", default="support", help="profile id or path to a YAML file")
     evaluate_parser.add_argument(
         "--judge",
@@ -88,7 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate_parser = commands.add_parser(
         "calibrate", help="compare judge scores with a human-labelled set"
     )
-    calibrate_parser.add_argument("file", type=Path, help=".txt, .csv, .json or .jsonl")
+    calibrate_parser.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl or .xlsx")
     calibrate_parser.add_argument("--labels", type=Path, required=True, help="labelled set JSON")
     calibrate_parser.add_argument("--profile", default="support", help="profile id or path to a YAML file")
     calibrate_parser.add_argument(
@@ -118,6 +128,28 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate_parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     calibrate_parser.add_argument("--out", type=Path, help="write the full report to this JSON file")
     calibrate_parser.add_argument("--max-conversations", type=int, default=Limits().max_conversations)
+
+    fixtures_parser = commands.add_parser(
+        "fixtures", help="write the engine-generated fixture batch for one scenario"
+    )
+    fixtures_parser.add_argument(
+        "--run",
+        choices=SCENARIOS,
+        required=True,
+        help="scenario to generate: the sources plus the routing the engine computes over them",
+    )
+    fixtures_parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("tests") / "fixtures" / "generated",
+        help="directory that receives one subdirectory per scenario",
+    )
+    fixtures_parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help=f"generation seed that tags the conversation ids (default {DEFAULT_SEED})",
+    )
     return parser
 
 
@@ -145,10 +177,13 @@ def _report(result: ImportResult) -> dict[str, object]:
 def _ingest(path: Path, limits: Limits) -> ImportResult:
     if not path.is_file():
         raise IngestError(f"file not found: {path}")
-    parse = _PARSERS.get(path.suffix.lower())
+    suffix = path.suffix.lower()
+    if suffix in _BINARY_PARSERS:
+        return _BINARY_PARSERS[suffix](path, source_ref=path.name, limits=limits)
+    parse = _PARSERS.get(suffix)
     if parse is None:
         raise IngestError(
-            f"unsupported file type {path.suffix or '(none)'!r}; accepted: {', '.join(sorted(_PARSERS))}"
+            f"unsupported file type {path.suffix or '(none)'!r}; accepted: {_ACCEPTED}"
         )
     if path.stat().st_size > limits.max_file_bytes:
         raise IngestError(f"file exceeds the {limits.max_file_bytes // (1024 * 1024)} MB limit")
@@ -486,6 +521,19 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     return _calibration_exit(report)
 
 
+def _cmd_fixtures(args: argparse.Namespace) -> int:
+    try:
+        generated = write_scenario(args.run, args.out, seed=args.seed)
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"scenario {args.run} · seed {args.seed} · {len(generated.files)} files")
+    for name in generated.files:
+        print(f"  {args.out / args.run / name}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -498,6 +546,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_evaluate(args)
     if args.command == "calibrate":
         return _cmd_calibrate(args)
+    if args.command == "fixtures":
+        return _cmd_fixtures(args)
 
     parser.print_help()
     return 0

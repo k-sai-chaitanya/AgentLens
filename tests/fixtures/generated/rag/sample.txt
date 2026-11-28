@@ -1,0 +1,12 @@
+User: How many leave days do I have left this year?
+Assistant: You have 12 annual leave days left this year plus the 8 festival days that apply to everyone.
+User: Can I carry the rest over to next year?
+Assistant: Yes. The remaining annual days can be carried forward but only until December 31 after which they lapse.
+User: Understood. Thank you.
+Assistant: You are welcome. The carry-forward is applied automatically at year end.---
+User: My car is making a knocking sound from the front. Is it under warranty?
+Assistant: The engine and gearbox are covered by the powertrain warranty for 5 years or 100000 km. A knocking sound from the engine side is therefore covered.
+User: How do I book the inspection?
+Assistant: Book a service visit through the app or by phone. A standard inspection takes about 30 minutes at the workshop.
+User: Okay. I will book it for tomorrow morning.
+Assistant: Great. Bring the service booklet so the visit is logged against the warranty record.

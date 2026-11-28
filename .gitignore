@@ -16,6 +16,8 @@ out/
 *.tsbuildinfo
 
 # Local state
+scripts/env.local.ps1
+.pg/
 .env
 .env.*
 !.env.example
@@ -28,3 +30,4 @@ reports/
 # Editors
 .vscode/
 .idea/
+.cora-cli/

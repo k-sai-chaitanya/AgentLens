@@ -19,14 +19,30 @@ class Role(StrEnum):
     TOOL = "tool"
 
 
+class SourceKind(StrEnum):
+    """Where a conversation came from. Set by the adapter that read it, never guessed."""
+
+    PASTE = "paste"
+    UPLOAD = "upload"
+    PLATFORM = "platform"
+
+
 @dataclass(frozen=True, slots=True)
 class Turn:
-    """One message. `index` is 1-based and contiguous within its conversation."""
+    """One message. `index` is 1-based and contiguous within its conversation.
+
+    The optional fields are carried verbatim from the source: a value that is absent in the
+    export stays `None`, and downstream code derives capabilities from what is present.
+    """
 
     index: int
     role: Role
     text: str
     tool_name: str | None = None
+    retrieved_context: str | None = None
+    tool_payload: str | None = None
+    latency_ms: int | None = None
+    tokens: int | None = None
 
     def __post_init__(self) -> None:
         if self.index < 1:
@@ -48,6 +64,12 @@ class Conversation:
     agent_version: str | None = None
     intent: str | None = None
     metadata: dict[str, str] = field(default_factory=dict)
+    source: SourceKind = SourceKind.UPLOAD
+    platform_run_id: str | None = None
+    platform_trace_id: str | None = None
+    feedback: str | None = None
+    reference_answer: str | None = None
+    started_at: str | None = None
 
     def __post_init__(self) -> None:
         if not self.conversation_id.strip():

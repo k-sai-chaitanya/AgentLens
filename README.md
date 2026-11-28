@@ -14,7 +14,7 @@ findings back to the platform run/step view.
 | In scope (passive) | Out of scope |
 | --- | --- |
 | Pasted text | Live monitoring, drift, alerting |
-| Uploaded TXT, CSV, JSON, JSONL | Dashboards and trace explorer |
+| Uploaded TXT, CSV, JSON, JSONL, XLSX | Dashboards and trace explorer |
 | Platform conversations pulled read-only for a bounded window and agent | OTel/Prometheus emission, self-observability |
 | MP4 voice-agent recordings through the preprocessing adapter (Phase 11, planned) | Active probes, test suites, fleet runs |
 | Deterministic checks, LLM judges, evidence verification, score/coverage/verdict | Investigator / natural-language Q&A agent |
@@ -43,9 +43,9 @@ The Maruti Suzuki Arena retail design system is **not** used.
 
 The Platform logs option lists agents from the Platform registry and replays recorded conversations
 through a read-only adapter test double (`engine/src/agentlens/api/platform.py`). No Platform call is
-made until the vendor log-export contract exists. The fixtures remain test data until Phase 6 of the
-plan replaces them with engine-generated fixtures. The console never computes a score; it renders API
-values.
+made until the vendor log-export contract exists. The legacy prototype fixtures under `tests/fixtures`
+remain content samples; the checked-in batch under `tests/fixtures/generated` is engine-generated
+(`agentlens fixtures --run <scenario>`). The console never computes a score; it renders API values.
 
 ## Layout
 
@@ -53,7 +53,7 @@ values.
 engine/     Python package: domain, ingest, judges, sources, pipeline, api, CLI
 console/    Prototype console: vanilla SPA served by the API (Next.js workspace is Phase 9)
 tools/      legacy fixture extractor and FR-matrix generator
-tests/      fixtures: golden samples, calibration set, recorded platform payloads
+tests/      fixtures: golden samples, generated batch, calibration set, recorded platform payloads
 docs/       ADRs, implementation plan, FR matrix (legacy anchor list)
 ```
 
@@ -62,12 +62,12 @@ docs/       ADRs, implementation plan, FR matrix (legacy anchor list)
 | Phase | State |
 | --- | --- |
 | 0 — foundation | repo, tooling and venv done; Postgres blocked — the Docker daemon will not start on this machine |
-| 1 — ingest and masking | text, CSV (canonical columns and platform transcript exports), JSON, JSONL, limits, dedupe and PII masking implemented and tested |
+| 1 — ingest and masking | text, CSV (canonical columns and platform transcript exports), JSON, JSONL, XLSX (one worksheet per transcript), limits, dedupe and PII masking implemented and tested |
 | 2 — scoring core | scoring, coverage, verdict and version stamps implemented and tested |
 | 3 — judges and evidence | rubrics, evidence verification, fake and LLM judges, deterministic checks, passive evaluation and `evaluate` implemented and tested |
 | 4 — calibration gate | labelled sets, weighted kappa, evidence/schema validity, run-to-run variance and `calibrate` implemented and tested; no human labels yet, so no real kappa |
 | 5 — real judge | provider, call accounting, recorded-transport tests and a live Azure `gpt-5.5` acceptance run done (4 calls, 100% evidence-valid) |
-| 6 — input completeness | not started; optional source fields, capability routing and engine-generated fixtures |
+| 6 — input completeness | optional source fields, capability-derived routing and engine-generated fixtures implemented and tested; legacy prototype fixtures demoted to content samples |
 | 7 — platform source | read-only adapter test double implemented and wired to the console; the real vendor adapter is blocked on the data contract |
 | 8 — persistence and API | in-memory prototype API done; PostgreSQL persistence blocked |
 | 9 — AgentLens workspace | prototype console done (overview, evaluate, runs, evidence, review, profiles); Next.js workspace pending |
@@ -77,7 +77,7 @@ docs/       ADRs, implementation plan, FR matrix (legacy anchor list)
 
 `docs/plan.md` is the authoritative sequence, exit criteria and open dependencies.
 
-259 tests pass; `ruff` and `mypy` are clean.
+311 tests pass; `ruff` and `mypy` are clean.
 
 ## Environment notes
 
@@ -87,6 +87,27 @@ The machine runs Python 3.15.2. PyYAML has no wheel for it and there are no MSVC
 
 PostgreSQL is required from Phase 8 onward. `infra/docker-compose.yml` uses `postgres:16`; the
 Docker daemon currently will not start on this machine.
+
+## Run it locally
+
+```powershell
+# once per machine
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e "engine[dev]"
+
+# once per machine, only for a real model judge; the file is gitignored
+Copy-Item scripts\env.example.ps1 scripts\env.local.ps1
+notepad scripts\env.local.ps1
+
+# every time
+.\scripts\dev.ps1              # API + console on http://127.0.0.1:8000/
+.\scripts\check.ps1            # ruff, mypy, pytest
+.\scripts\check.ps1 -Live      # adds one real judge run on the golden sample
+```
+
+`dev.ps1` serves the console and the API from one process, so Paste text and Upload file work without
+any other service. Accepted uploads are TXT, CSV, JSON, JSONL and XLSX; an XLSX workbook is read one
+worksheet per transcript, so a whole batch of calls goes in as a single file.
 
 ## Commands
 

@@ -1,0 +1,63 @@
+/* AgentLens workspace design tokens — copied exactly from docs/plan.md section 3. */
+
+:root {
+  --bg: #071e20;
+  --bg-2: #081818;
+  --surface: #0c3335;
+  --primary: #2b8379;
+  --amber: #f2cb8a;
+  --mint: #eaf6f2;
+  --alert: #ff7468;
+  --muted: #9ca3af;
+  --line: #315455;
+  --line-2: #2e7a78;
+  --paper: #f6fbf9;
+  --ink: #0c3335;
+
+  --font-heading: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, sans-serif;
+
+  --radius: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --button-h: 54px;
+  --button-h-sm: 42px;
+  --pill-r: 30px;
+
+  --glass: linear-gradient(160deg, rgba(234, 246, 242, 0.12), rgba(234, 246, 242, 0.045));
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--mint);
+  font-family: var(--font-body);
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+h1 {
+  font-family: var(--font-heading);
+  font-size: 60px;
+  font-weight: 300;
+  letter-spacing: -0.04em;
+  margin: 0 0 1rem;
+}
+
+a {
+  color: var(--amber);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}

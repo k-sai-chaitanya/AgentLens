@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """Build golden import files from the extracted prototype transcripts.
 
+Legacy content sample: the checked-in batch under tests/fixtures/generated is engine-generated
+(`agentlens fixtures --run <scenario>`); re-run this script only to refresh the golden pair.
+
 The console and the engine share one data set. These files are the on-disk version of it, so a
 reviewer can run `agentlens ingest --file tests/fixtures/golden/support_sample.csv` without a UI.
 

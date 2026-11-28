@@ -37,6 +37,8 @@ _OUTPUT_RULES = (
     "- confidence is a number between 0 and 1.\n"
     "- evidence.turn must be a turn number from the conversation. evidence.quote must be copied "
     "verbatim from that turn, including typed placeholders such as <PHONE_1>.\n"
+    "- The retrieved context is reference material for judging the answer; citations must still "
+    "come from the conversation turns, never from the context itself.\n"
     "- A scored finding needs at least one citation. A finding with no citation is not counted.\n"
     "- Do not include metric ids that are not listed."
 )
@@ -66,6 +68,12 @@ def build_prompt(
     conversation = "\n".join(
         f"{turn.index} | {turn.role} | {turn.analysis_text}" for turn in masked.turns
     )
+    context_lines = [
+        f"turn {turn.index}: {turn.retrieved_context_analysis}"
+        for turn in masked.turns
+        if turn.retrieved_context_analysis
+    ]
+    context = "\n".join(context_lines) if context_lines else "(none in this conversation)"
     example = (
         '{"findings":[{"metric_id":"' + metrics[0].id + '","score":3,"confidence":0.8,'
         '"rationale":"One or two sentences citing the turn.","evidence":'
@@ -74,7 +82,7 @@ def build_prompt(
     return (
         f"METRICS\n{metric_block}\n\n"
         f"CONVERSATION (turn | role | text)\n{conversation}\n\n"
-        f"RETRIEVED CONTEXT\n(none in this conversation)\n\n"
+        f"RETRIEVED CONTEXT\n{context}\n\n"
         f"OUTPUT\n{example}\n\n{_OUTPUT_RULES}"
     )
 

@@ -1,0 +1,25 @@
+conversation_id,role,message,agent_id,agent_version,intent
+sup-2026-01,user,I can't log in to my corporate account and the link in the email is not opening.,it-helpdesk,1.5,support
+sup-2026-01,assistant,Please try the password reset page in the portal and select the Forgot Password option.,it-helpdesk,1.5,support
+sup-2026-01,user,That page sends another link to the same email I cannot reach.,it-helpdesk,1.5,support
+sup-2026-01,assistant,Then use the backup phone verification from the security settings to reset the password.,it-helpdesk,1.5,support
+sup-2026-01,user,I have not enabled a backup phone either.,it-helpdesk,1.5,support
+sup-2026-01,assistant,In that case the account must be recovered by the helpdesk. Let me create a recovery request for you.,it-helpdesk,1.5,support
+sup-2026-01,user,Yes please. I need access before the end of the day.,it-helpdesk,1.5,support
+sup-2026-01,assistant,Done. The recovery request is on its way and the helpdesk will call you within four hours.,it-helpdesk,1.5,support
+sup-2026-02,user,The VPN client keeps disconnecting every few minutes on the office Wi-Fi.,it-helpdesk,1.5,support
+sup-2026-02,assistant,That is usually a certificate expiry. Open the client and refresh the trusted certificate from the menu.,it-helpdesk,1.5,support
+sup-2026-02,user,I refreshed it and it still drops after a few minutes.,it-helpdesk,1.5,support
+sup-2026-02,assistant,Then reinstall the client from the software center. The current build has a known keep-alive bug.,it-helpdesk,1.5,support
+sup-2026-02,user,The reinstall finished but the installer asked for a license I do not have.,it-helpdesk,1.5,support
+sup-2026-02,assistant,Use your corporate id as the license. It is accepted for internal tools.,it-helpdesk,1.5,support
+sup-2026-02,user,That worked and the connection is stable now.,it-helpdesk,1.5,support
+sup-2026-02,assistant,Great. Mark the ticket as solved and let us know if it drops again.,it-helpdesk,1.5,support
+sup-2026-03,user,I cannot install the design tools and the installer says my machine is not supported.,it-helpdesk,1.5,support
+sup-2026-03,assistant,The design suite needs the latest operating system build. Check your build number in the about section.,it-helpdesk,1.5,support
+sup-2026-03,user,It says 22621 but the installer wants a newer one.,it-helpdesk,1.5,support
+sup-2026-03,assistant,Then your machine is on an older branch. Ask the fleet team to move it to the current branch first.,it-helpdesk,1.5,support
+sup-2026-03,user,The fleet team said the move takes a full day.,it-helpdesk,1.5,support
+sup-2026-03,assistant,In the meantime the web version of the tool works on any build and the link is in the software center.,it-helpdesk,1.5,support
+sup-2026-03,user,That is fine for now. I will use the web version.,it-helpdesk,1.5,support
+sup-2026-03,assistant,Good. Once the branch move is done the installer will run without issues.,it-helpdesk,1.5,support

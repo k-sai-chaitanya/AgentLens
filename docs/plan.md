@@ -46,7 +46,7 @@ AgentLens workspace (Next.js, ours)  <---->  AgentLens API (FastAPI, ours)
                                     findings, citations, reviews, labels,
                                     calibrations, audit
 
-Inputs: paste | upload TXT/CSV/JSON/JSONL | bounded platform pull | MP4 adapter (Phase 11)
+Inputs: paste | upload TXT/CSV/JSON/JSONL/XLSX | bounded platform pull | MP4 adapter (Phase 11)
 ```
 
 Hard boundaries:
@@ -195,6 +195,15 @@ Verified against the live endpoint and a local HTTP stub.
 
 ### Phase 6 — input completeness and fixture inversion (4-5 days)
 
+Status: done. Ingest carries optional source data through CSV, JSON and pasted text (retrieved
+context, tool payload, latency, tokens, feedback, session timestamp, reference answer); a
+present-but-malformed numeric cell rejects the row with a reason instead of silently dropping the
+capability. `Capabilities.from_conversations` derives every flag from the fields it reads, so
+RQ-04 is applicable exactly when a conversation carries context and "not assessable" with a reason
+when it does not. The HTML-prototype fixtures are demoted to legacy content samples; the checked-in
+batch under `tests/fixtures/generated` is produced by `agentlens fixtures --run <scenario>` (seed
+2026), and a parity test re-derives each scenario's `expected_routing.json` through the engine.
+
 1. Carry optional source data through ingest: retrieved context, tool calls, latency, token counts,
    feedback, timestamps, reference answer.
 2. Derive `Capabilities` from those fields; route RQ-04 as assessable when context is present and
@@ -295,19 +304,19 @@ Exit: green on every pull request.
 
 ## 6. Verification
 
-Run from `C:\AgenLens`; engine paths are under `engine\`.
+Run from `D:\AgenLens`; engine paths are under `engine\`.
 
 ```powershell
-C:\AgenLens\.venv\Scripts\python.exe -m pytest -o addopts="" -q
-C:\AgenLens\.venv\Scripts\python.exe -m ruff check engine
-C:\AgenLens\.venv\Scripts\python.exe -m mypy engine\src
+D:\AgenLens\.venv\Scripts\python.exe -m pytest -o addopts="" -q
+D:\AgenLens\.venv\Scripts\python.exe -m ruff check engine
+D:\AgenLens\.venv\Scripts\python.exe -m mypy engine\src
 
-C:\AgenLens\.venv\Scripts\agentlens.exe ingest tests\fixtures\golden\support_sample.csv
-C:\AgenLens\.venv\Scripts\agentlens.exe route tests\fixtures\golden\support_sample.csv
-C:\AgenLens\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv --out reports\support-run.json
+D:\AgenLens\.venv\Scripts\agentlens.exe ingest tests\fixtures\golden\support_sample.csv
+D:\AgenLens\.venv\Scripts\agentlens.exe route tests\fixtures\golden\support_sample.csv
+D:\AgenLens\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv --out reports\support-run.json
 ```
 
-Expected today: 222 passed; ruff and mypy clean; route reports 19 metrics in scope, 17 applicable,
+Expected today: 311 passed; ruff and mypy clean; route reports 19 metrics in scope, 17 applicable,
 2 not assessable (RQ-04 needs retrieved context, RS-03 needs active probes), 90% coverage; evaluate
 is `INCONCLUSIVE` with the fake judge because the sample is 4 conversations.
 

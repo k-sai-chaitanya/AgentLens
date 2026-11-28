@@ -13,6 +13,8 @@ Endpoints are under `/api`; the single-page console is served from `console/prot
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 import threading
@@ -49,6 +51,7 @@ from agentlens.ingest import (
     parse_json,
     parse_jsonl,
     parse_text,
+    parse_xlsx,
 )
 from agentlens.ingest.mask import MaskedConversation, mask
 from agentlens.judges.base import ModelProvider, ProviderUsage
@@ -61,7 +64,10 @@ ROOT = Path(__file__).resolve().parents[4]
 SAMPLE = ROOT / "tests" / "fixtures" / "golden" / "support_sample.csv"
 STATIC = ROOT / "console" / "prototype"
 MAX_CONVERSATIONS = 500
-UPLOAD_SUFFIXES = {".txt", ".csv", ".json", ".jsonl"}
+UPLOAD_SUFFIXES = {".txt", ".csv", ".json", ".jsonl", ".xlsx"}
+
+#: Binary sources arrive as base64 because the console posts JSON, not multipart.
+BINARY_SUFFIXES = {".xlsx"}
 
 
 class EvaluationRequest(BaseModel):
@@ -83,6 +89,7 @@ class InspectRequest(BaseModel):
 class UploadRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     text: str = Field(default="", max_length=10_000_000)
+    data_base64: str | None = Field(default=None, max_length=20_000_000)
 
 
 class PlatformPreviewRequest(BaseModel):
@@ -257,8 +264,12 @@ def _profiles() -> dict[str, Profile]:
     return profiles
 
 
-def _parse_document(name: str, text: str) -> ImportResult:
+def _parse_document(name: str, text: str, data: bytes | None = None) -> ImportResult:
     suffix = Path(name).suffix.lower()
+    if suffix in BINARY_SUFFIXES:
+        if data is None:
+            raise IngestError(f"send {suffix} files as base64 data, not text")
+        return parse_xlsx(data, source_ref=name)
     if suffix == ".txt":
         return parse_text(text, source_ref=name)
     if suffix == ".csv":
@@ -268,17 +279,17 @@ def _parse_document(name: str, text: str) -> ImportResult:
     if suffix == ".jsonl":
         return parse_jsonl(text, source_ref=name)
     raise IngestError(
-        f"{suffix or 'this file type'} is not accepted; upload TXT, CSV, JSON or JSONL"
+        f"{suffix or 'this file type'} is not accepted; upload TXT, CSV, JSON, JSONL or XLSX"
     )
 
 
-def _store_upload(name: str, text: str) -> UploadedSource:
-    imported = _parse_document(name, text)
+def _store_upload(name: str, text: str, data: bytes | None = None) -> UploadedSource:
+    imported = _parse_document(name, text, data)
     entry = UploadedSource(
         id="up-" + uuid.uuid4().hex[:10],
         name=Path(name).name,
         suffix=Path(name).suffix.lower(),
-        size=len(text.encode("utf-8")),
+        size=len(data) if data is not None else len(text.encode("utf-8")),
         conversations=imported.conversations,
         excluded=len(imported.rejected),
         blocked=imported.blocked,
@@ -740,11 +751,22 @@ def create_upload(request: UploadRequest) -> dict[str, Any]:
             status_code=415,
             detail=(
                 f"{suffix or 'this file type'} files are not accepted. "
-                "Upload TXT, CSV, JSON or JSONL."
+                "Upload TXT, CSV, JSON, JSONL or XLSX."
             ),
         )
+    data: bytes | None = None
+    if suffix in BINARY_SUFFIXES:
+        if not request.data_base64:
+            raise HTTPException(
+                status_code=400,
+                detail=f"send {suffix} files as base64 data, not text",
+            )
+        try:
+            data = base64.b64decode(request.data_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="the uploaded file is not valid base64") from exc
     try:
-        entry = _store_upload(request.name, request.text)
+        entry = _store_upload(request.name, request.text, data)
     except IngestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return entry.summary()

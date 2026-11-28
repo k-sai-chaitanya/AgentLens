@@ -9,14 +9,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from agentlens.domain.conversation import Conversation
+from agentlens.domain.conversation import Conversation, SourceKind
 from agentlens.ingest.normalize import ParsedTurn, content_hash, make_conversation
 from agentlens.ingest.report import ImportResult, IngestError, Limits, Rejected
 
 
 @dataclass(slots=True)
 class PendingConversation:
-    """A conversation an adapter has parsed but not yet validated."""
+    """A conversation an adapter has parsed but not yet validated.
+
+    Optional fields default to the adapter's own source kind; a parser that read platform
+    data sets `PLATFORM` and the join identifiers explicitly.
+    """
 
     conversation_id: str
     turns: list[ParsedTurn]
@@ -25,6 +29,12 @@ class PendingConversation:
     agent_version: str | None = None
     intent: str | None = None
     metadata: dict[str, str] = field(default_factory=dict)
+    source: SourceKind = SourceKind.UPLOAD
+    platform_run_id: str | None = None
+    platform_trace_id: str | None = None
+    feedback: str | None = None
+    reference_answer: str | None = None
+    started_at: str | None = None
 
 
 def build_result(
@@ -84,6 +94,12 @@ def build_result(
             agent_version=item.agent_version,
             intent=item.intent,
             metadata=item.metadata,
+            source=item.source,
+            platform_run_id=item.platform_run_id,
+            platform_trace_id=item.platform_trace_id,
+            feedback=item.feedback,
+            reference_answer=item.reference_answer,
+            started_at=item.started_at,
         )
         if not conversation.has_user_and_assistant:
             rejected.append(

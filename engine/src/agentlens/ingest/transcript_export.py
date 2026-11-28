@@ -18,6 +18,7 @@ from __future__ import annotations
 import csv
 import io
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from agentlens.ingest.build import PendingConversation, build_result
@@ -55,7 +56,23 @@ def parse_transcript_export(
     canonical missing-columns error instead of guessing.
     """
     rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
-    blocks = _split_blocks(rows)
+    return parse_tables([(None, rows)], source_ref=source_ref, limits=limits)
+
+
+def parse_tables(
+    tables: Sequence[tuple[str | None, Sequence[Sequence[str]]]],
+    *,
+    source_ref: str = "upload",
+    limits: Limits | None = None,
+) -> ImportResult | None:
+    """Convert one or more row tables (a CSV file, or one worksheet per table) into conversations.
+
+    The workbook case is why the label exists: a worksheet that carries no title row still needs a
+    stable conversation id, and its sheet name is the natural one.
+    """
+    blocks: list[_Block] = []
+    for label, rows in tables:
+        blocks.extend(_split_blocks([list(row) for row in rows], default_label=label or ""))
     if not blocks:
         return None
 
@@ -76,9 +93,9 @@ def parse_transcript_export(
     return ImportResult(conversations=result.conversations, rejected=tuple(rejected) + result.rejected)
 
 
-def _split_blocks(rows: list[list[str]]) -> list[_Block]:
+def _split_blocks(rows: list[list[str]], default_label: str = "") -> list[_Block]:
     blocks: list[_Block] = []
-    current = _Block()
+    current = _Block(label=default_label)
     for line, row in enumerate(rows, start=1):
         if not any(cell.strip() for cell in row):
             continue
@@ -86,7 +103,7 @@ def _split_blocks(rows: list[list[str]]) -> list[_Block]:
         if _TITLE.match(row[0].strip()):
             if current.positions is not None or current.turns:
                 blocks.append(current)
-                current = _Block()
+                current = _Block(label=default_label)
             current.label = row[0].strip().rstrip(",").strip()
             continue
 
@@ -94,7 +111,7 @@ def _split_blocks(rows: list[list[str]]) -> list[_Block]:
         if positions is not None:
             if current.positions is not None:
                 blocks.append(current)
-                current = _Block()
+                current = _Block(label=default_label)
             current.positions = positions
             continue
 
