@@ -58,6 +58,8 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # The sample paste is copied verbatim from the prototype; its line length is data, not style.
 "tests/unit/sample_data.py" = ["E501"]
+# Alembic writes these; reformatting generated DDL makes a review harder, not easier.
+"alembic/versions/*.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"

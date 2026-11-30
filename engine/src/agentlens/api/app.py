@@ -17,6 +17,7 @@ import base64
 import binascii
 import json
 import logging
+import os
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -28,11 +29,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from agentlens import __version__
+from agentlens.api.persistence import DEFAULT_HYDRATE_LIMIT, ENV_HYDRATE_LIMIT, Persister
 from agentlens.api.platform import conversations as platform_conversations
 from agentlens.api.platform import get_agent as platform_agent
 from agentlens.api.platform import list_agents as list_platform_agents
+from agentlens.api.v1 import router as v1_router
 from agentlens.domain.config import (
     ConfigurationError,
     Profile,
@@ -118,6 +122,8 @@ class Run:
     masked: dict[str, MaskedConversation] = field(default_factory=dict)
     error: str | None = None
     seeded: bool = False
+    persisted: bool = False
+    persist_error: str | None = None
 
     def summary(self) -> dict[str, Any]:
         report = self.report or {}
@@ -151,6 +157,8 @@ class Run:
             "judge_usage": report.get("judge_usage"),
             "error": self.error,
             "seeded": self.seeded,
+            "persisted": self.persisted,
+            "persist_error": self.persist_error,
         }
 
 
@@ -430,6 +438,7 @@ def _execute(run_id: str, request: EvaluationRequest, provider: ModelProvider | 
         )
         payload = report.to_dict()
         STORE.update(run_id, status="done", report=payload)
+        _persist(run_id, payload, conversations)
     except (ConfigurationError, IngestError, ValueError) as exc:
         STORE.update(run_id, status="error", error=str(exc))
     except Exception as exc:
@@ -622,9 +631,102 @@ def _seed_demo_run() -> None:
     )
 
 
-_seed_demo_run()
+PERSISTER: Persister | None = None
+PERSIST_ERROR: str | None = None
+HYDRATED_RUNS = 0
+
+
+def _hydrate_limit() -> int:
+    raw = (os.environ.get(ENV_HYDRATE_LIMIT) or "").strip()
+    if not raw:
+        return DEFAULT_HYDRATE_LIMIT
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        LOGGER.warning("ignoring %s=%r: not a number", ENV_HYDRATE_LIMIT, raw)
+        return DEFAULT_HYDRATE_LIMIT
+
+
+def _configure_persistence() -> Persister | None:
+    """Open the ledger when the deployment has a database. A failure is reported, not fatal."""
+    global PERSIST_ERROR
+    try:
+        return Persister.from_env()
+    except (ConfigurationError, SQLAlchemyError, LookupError) as exc:
+        PERSIST_ERROR = f"{type(exc).__name__}: {exc}"
+        LOGGER.warning("ledger unavailable, runs stay in memory: %s", PERSIST_ERROR)
+        return None
+
+
+def _hydrate_from_ledger(persister: Persister) -> int:
+    """Reload recent runs so a restart does not look like a fresh install."""
+    try:
+        stored = persister.recent(_hydrate_limit())
+    except SQLAlchemyError as exc:
+        LOGGER.warning("could not load stored runs: %s", exc)
+        return 0
+
+    added = 0
+    for item in reversed(stored):
+        run_id = "db-" + item.run_key
+        if STORE.get(run_id) is not None:
+            continue
+        report = item.report
+        profile_raw = report.get("profile")
+        profile: dict[str, Any] = profile_raw if isinstance(profile_raw, dict) else {}
+        judge_raw = report.get("judge")
+        judge: dict[str, Any] = judge_raw if isinstance(judge_raw, dict) else {}
+        usage_raw = report.get("judge_usage")
+        usage: dict[str, Any] = usage_raw if isinstance(usage_raw, dict) else {}
+        calls = int(usage.get("calls") or 0)
+        STORE.add(
+            Run(
+                id=run_id,
+                status="done",
+                created_at=item.created_at or datetime.now(UTC).isoformat(timespec="seconds"),
+                profile=str(profile.get("id") or "support"),
+                judge=str(judge.get("name") or "llm"),
+                source="stored",
+                sample_size=len(item.conversations) or int(report.get("sample_size") or 0),
+                expected_calls=calls,
+                calls_made=calls,
+                report=report,
+                masked={
+                    conversation.conversation_id: mask(conversation)
+                    for conversation in item.conversations
+                },
+                persisted=True,
+            )
+        )
+        added += 1
+    if added:
+        LOGGER.info("loaded %d stored run(s) from the ledger", added)
+    return added
+
+
+def _persist(run_id: str, payload: dict[str, Any], conversations: list[Conversation]) -> None:
+    """Write a finished run to the ledger. A storage failure is reported on the run, not hidden."""
+    persister = PERSISTER
+    if persister is None:
+        return
+    try:
+        persister.record(payload, conversations)
+    except (SQLAlchemyError, LookupError, ValueError) as exc:
+        LOGGER.warning("run %s was not recorded: %s", run_id, exc)
+        STORE.update(run_id, persist_error=f"{type(exc).__name__}: {exc}")
+        return
+    STORE.update(run_id, persisted=True)
+
+
+PERSISTER = _configure_persistence()
+if PERSISTER is not None:
+    HYDRATED_RUNS = _hydrate_from_ledger(PERSISTER)
+
+if not STORE.list():
+    _seed_demo_run()
 
 app = FastAPI(title="AgentLens prototype", version=__version__)
+app.include_router(v1_router)
 
 if STATIC.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -641,6 +743,29 @@ def index() -> FileResponse:
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
+
+
+@app.get("/api/system")
+def system() -> dict[str, Any]:
+    """What the console needs to describe this deployment: version, ledger and run population."""
+    ledger: dict[str, Any] = {
+        "configured": PERSISTER is not None,
+        "error": PERSIST_ERROR,
+        "organization": None,
+        "stored_runs": 0,
+        "database": None,
+    }
+    if PERSISTER is not None:
+        try:
+            ledger.update(PERSISTER.status())
+        except SQLAlchemyError as exc:
+            ledger["error"] = f"{type(exc).__name__}: {exc}"
+    return {
+        "version": __version__,
+        "ledger": ledger,
+        "session_runs": len(STORE.list()),
+        "hydrated_runs": HYDRATED_RUNS,
+    }
 
 
 @app.get("/api/config")
@@ -903,7 +1028,11 @@ def mark_reviewed(review_id: str) -> dict[str, Any]:
 
 @app.post("/api/reset")
 def reset() -> dict[str, bool]:
-    """Clear the in-memory store. Prototype convenience, not a production endpoint."""
+    """Clear the in-memory store. Prototype convenience, not a production endpoint.
+
+    Recorded runs are untouched: the ledger is append-only, so a reset hides history from this
+    process until it restarts, and never deletes a stored report.
+    """
     STORE.reset()
     with REVIEW_LOCK:
         REVIEWED.clear()

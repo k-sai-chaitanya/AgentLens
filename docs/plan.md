@@ -178,7 +178,9 @@ Exit: docs and config agree; `pytest`, `ruff`, `mypy` unchanged.
 
 Status: provider, settings, retry policy and call accounting implemented; recorded-transport tests and
 a local HTTP smoke run pass. A live Azure `gpt-5.5` run passed: four judge calls, 16 of 16 findings
-with verified citations, report recorded in `reports/live-one.json`.
+with verified citations, report recorded in `reports/live-one.json`. That deployment is being retired;
+the model and deployment are per-run configuration and the run key includes both, so moving to
+`gpt-5-mini` needs no code change.
 
 1. Implement `ModelProvider` in `engine/src/agentlens/judges/provider_openai.py` for an
    OpenAI-compatible or Azure OpenAI endpoint, selected by environment.
@@ -239,6 +241,23 @@ blocked on the data contract.
 Exit: at least 30 conversations pulled from a test workspace, evaluated offline, zero platform writes.
 
 ### Phase 8 — persistence and API (8-10 days)
+
+Status: slices 1-2 done. PostgreSQL 17.11 runs natively on 5432 on this machine, so no container is
+needed. The 13-table baseline schema and its Alembic migration exist
+(`engine/src/agentlens/store`, `engine/alembic/versions`); `organization_id` is non-nullable on
+every table and `evaluation_runs.run_key` is unique per organization. `GET /v1/health` reports the
+database verdict.
+
+The write path exists too: `store/ledger.py` records a finished report and its projection
+(`run_conversations`, `findings`, `citations`, `rejected_findings`, `audit_log`) under
+`(organization, run_key)`, returns the stored row instead of writing a second one, and records a
+correction as a new run that names the run it supersedes. Eight PostgreSQL integration tests cover
+it, including a full fake-judge evaluation stored and read back unchanged.
+
+The API still serves runs from memory, which is what items 2-6 below have to change. One link is in
+place: when a database is configured, `api/persistence.py` records each finished run and reloads the
+newest `AGENTLENS_HYDRATE_LIMIT` runs at start-up, so the console shows history across restarts and a
+storage failure is reported on the run (`persist_error`) instead of failing it.
 
 1. Plain PostgreSQL 16, Alembic baseline, `organization_id` on every table, audit log.
 2. Content-addressed ledger as ADR 0003 specifies; corrections supersede, never mutate.
@@ -337,7 +356,7 @@ Phase gates use the same commands plus:
 | Model endpoint and deployment (Azure OpenAI or compatible) | The live Phase 5 acceptance run; the adapter and tests are done | Platform/IT |
 | Human labels, two reviewers, target kappa | Phase 10 | Product |
 | MP4 sample, channel layout, OCR expectations | Phase 11 | Teammate |
-| PostgreSQL (Docker daemon currently will not start) | Phase 8 | Local/IT |
+| PostgreSQL server | Phase 8 | Resolved locally (17.11 on 5432); Jenkins still needs its own instance and credential |
 
 ## 8. Trade-offs
 

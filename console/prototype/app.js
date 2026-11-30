@@ -13,6 +13,7 @@ const state = {
   agents: [],
   runs: [],
   reviews: [],
+  system: null,
   route: { name: 'overview', path: '/' },
   form: null,
   pollRun: null,
@@ -90,7 +91,7 @@ const elapsed = (iso) => {
 
 const shortId = (id) => String(id ?? '').replace(/^run-/, '');
 const judgeLabel = (judge) => (judge === 'llm' ? 'Live model' : judge === 'fake' ? 'Deterministic' : String(judge ?? '—'));
-const sourceLabel = (source) => (source === 'sample' ? 'Sample dataset' : source === 'paste' ? 'Pasted text' : source === 'upload' ? 'Uploaded file' : source === 'platform' ? 'Platform pull' : String(source ?? '—'));
+const sourceLabel = (source) => (source === 'sample' ? 'Sample dataset' : source === 'paste' ? 'Pasted text' : source === 'upload' ? 'Uploaded file' : source === 'platform' ? 'Platform pull' : source === 'stored' ? 'Restored from ledger' : String(source ?? '—'));
 
 function agentOf(id) {
   return state.agents.find((agent) => agent.id === id) || null;
@@ -302,6 +303,8 @@ async function render() {
 function renderRail(route) {
   const cfg = state.config;
   const configured = !!(cfg && cfg.configured);
+  const system = state.system || {};
+  const ledger = system.ledger && system.ledger.configured ? system.ledger : null;
   const items = [
     { path: '/', name: 'overview', label: 'Overview', glyph: 'grid' },
     { path: '/evaluate', name: 'evaluate', label: 'New evaluation', glyph: 'play' },
@@ -335,7 +338,7 @@ function renderRail(route) {
         <span class="dot"></span>
         <div><b>${configured ? esc(cfg.deployment) : 'Model not configured'}</b><small>${configured ? `${esc(cfg.kind)} · ${esc(cfg.token_param)}` : 'deterministic judge available'}</small></div>
       </div>
-      <p class="rail-note">Prototype · runs live in memory · no authentication</p>
+      <p class="rail-note">${ledger ? `PostgreSQL · ${ledger.stored_runs} stored run${ledger.stored_runs === 1 ? '' : 's'}` : 'Prototype · runs live in memory'} · no authentication</p>
     </div>`;
 }
 
@@ -392,7 +395,7 @@ function runTable(runs) {
     <thead><tr><th>Run</th><th>Created</th><th>Profile</th><th>Judge</th><th class="num">Sample</th><th class="num">Score</th><th class="num">Coverage</th><th>Verdict</th></tr></thead>
     <tbody>${runs.map((run) => `
       <tr class="row-link" data-href="#/runs/${esc(run.id)}">
-        <td><span class="metric-id">${esc(shortId(run.id))}</span>${run.seeded ? '<span class="pill muted">seeded</span>' : ''}</td>
+        <td><span class="metric-id">${esc(shortId(run.id))}</span>${run.seeded ? '<span class="pill muted">seeded</span>' : ''}${run.persisted ? '<span class="pill ok">saved</span>' : ''}${run.persist_error ? `<span class="pill alert" title="${esc(run.persist_error)}">unsaved</span>` : ''}</td>
         <td>${esc(when(run.created_at))}</td>
         <td>${esc(run.profile)}</td>
         <td>${esc(judgeLabel(run.judge))}</td>
@@ -1251,10 +1254,11 @@ async function viewRun(route) {
       <div>
         <span class="eyebrow">${esc(summary.profile)} · ${esc(judgeLabel(summary.judge))} judge</span>
         <h1>Run ${esc(shortId(summary.id))}</h1>
-        <p class="sub">${esc(when(summary.created_at))} · ${esc(sourceLabel(summary.source))}${summary.agent ? ` · ${esc(summary.agent.name)} v${esc(summary.agent.version)}` : ''} · ${summary.sample_size} conversation${summary.sample_size === 1 ? '' : 's'}${summary.seeded ? ' · seeded from a recorded live run' : ''}</p>
+        <p class="sub">${esc(when(summary.created_at))} · ${esc(sourceLabel(summary.source))}${summary.agent ? ` · ${esc(summary.agent.name)} v${esc(summary.agent.version)}` : ''} · ${summary.sample_size} conversation${summary.sample_size === 1 ? '' : 's'}${summary.seeded ? ' · seeded from a recorded live run' : ''}${summary.persisted ? ' · saved to the ledger' : ''}${summary.persist_error ? ` · not saved: ${esc(summary.persist_error)}` : ''}</p>
       </div>
       <div class="head-actions">
         ${summary.seeded ? '<span class="pill amber">seeded</span>' : ''}
+        ${summary.persisted ? '<span class="pill ok">saved</span>' : ''}
         ${verdictPill(verdict, 'done')}
         <a class="btn ghost sm" href="#/evaluate">New run</a>
       </div>
@@ -1622,8 +1626,9 @@ function viewProfiles() {
 async function boot() {
   renderRail({ name: 'overview', path: '/' });
   try {
-    const [health, config, profiles, metrics, reviews, agents, sample] = await Promise.all([
+    const [health, config, system, profiles, metrics, reviews, agents, sample] = await Promise.all([
       api('/health'),
+      api('/system'),
       api('/config'),
       api('/profiles'),
       api('/metrics'),
@@ -1632,6 +1637,7 @@ async function boot() {
       api('/sample').catch(() => null),
     ]);
     state.health = health;
+    state.system = system;
     state.config = config;
     state.profiles = profiles;
     state.metrics = metrics;

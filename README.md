@@ -69,7 +69,7 @@ docs/       ADRs, implementation plan, FR matrix (legacy anchor list)
 | 5 — real judge | provider, call accounting, recorded-transport tests and a live Azure `gpt-5.5` acceptance run done (4 calls, 100% evidence-valid) |
 | 6 — input completeness | optional source fields, capability-derived routing and engine-generated fixtures implemented and tested; legacy prototype fixtures demoted to content samples |
 | 7 — platform source | read-only adapter test double implemented and wired to the console; the real vendor adapter is blocked on the data contract |
-| 8 — persistence and API | in-memory prototype API done; PostgreSQL persistence blocked |
+| 8 — persistence and API | in progress: PostgreSQL 17 running locally; baseline schema (13 tables, `organization_id` on every one, content-addressed runs), Alembic migration, `/v1/health`, the ledger write path and the API wiring (runs recorded and reloaded across restarts) are done; the remaining `/v1` routes and authentication are pending |
 | 9 — AgentLens workspace | prototype console done (overview, evaluate, runs, evidence, review, profiles); Next.js workspace pending |
 | 10 — human calibration | not started; needs labels and two reviewers |
 | 11 — MP4 adapter | scoped, not started; preprocessing only |
@@ -77,7 +77,8 @@ docs/       ADRs, implementation plan, FR matrix (legacy anchor list)
 
 `docs/plan.md` is the authoritative sequence, exit criteria and open dependencies.
 
-311 tests pass; `ruff` and `mypy` are clean.
+329 tests pass; four PostgreSQL integration tests skip unless `AGENTLENS_TEST_DATABASE_URL` is
+set. `ruff` and `mypy` are clean.
 
 ## Environment notes
 
@@ -85,19 +86,33 @@ The machine runs Python 3.15.2. PyYAML has no wheel for it and there are no MSVC
 `ruamel.yaml` is the YAML dependency instead, and the API extra uses plain `uvicorn` rather than
 `uvicorn[standard]` (which pulls PyYAML). The engine targets 3.11 and up.
 
-PostgreSQL is required from Phase 8 onward. `infra/docker-compose.yml` uses `postgres:16`; the
-Docker daemon currently will not start on this machine.
+PostgreSQL is required from Phase 8 onward. This machine runs PostgreSQL 17.11 natively as the
+`postgresql-x64-17` service on port 5432, so no container is needed; `infra/docker-compose.yml`
+(`postgres:16`) stays as the reference for a machine without a server. The dev role and databases
+are created once as a superuser — three separate statements, because `CREATE DATABASE` cannot run
+inside a transaction block:
+
+```sql
+CREATE ROLE agentlens LOGIN PASSWORD 'agentlens';
+CREATE DATABASE agentlens OWNER agentlens;
+CREATE DATABASE agentlens_test OWNER agentlens;
+```
+
+The schema is owned by Alembic; `alembic upgrade head` is the only way to create tables.
 
 ## Run it locally
 
 ```powershell
 # once per machine
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e "engine[dev]"
+.\.venv\Scripts\python.exe -m pip install -e "engine[dev,api,db]"
 
 # once per machine, only for a real model judge; the file is gitignored
 Copy-Item scripts\env.example.ps1 scripts\env.local.ps1
 notepad scripts\env.local.ps1
+
+# once per machine, after the databases exist (see Environment notes)
+.\.venv\Scripts\alembic.exe -c engine\alembic.ini upgrade head
 
 # every time
 .\scripts\dev.ps1              # API + console on http://127.0.0.1:8000/
@@ -109,11 +124,22 @@ notepad scripts\env.local.ps1
 any other service. Accepted uploads are TXT, CSV, JSON, JSONL and XLSX; an XLSX workbook is read one
 worksheet per transcript, so a whole batch of calls goes in as a single file.
 
+`GET /v1/health` reports the database verdict: `status` is `ok` only when the configured URL answered,
+and `degraded` otherwise, with the target (password hidden) and the failure. It answers 200 either
+way — a readiness gate belongs with authentication, not with a console on a machine that has no
+database.
+
+With `AGENTLENS_DATABASE_URL` set, every finished run is written to the ledger and the newest
+`AGENTLENS_HYDRATE_LIMIT` (default 20) runs are reloaded at start-up, so restarting `dev.ps1` no
+longer looks like a fresh install: the console marks stored runs `saved`, and `GET /api/system`
+reports the organization, the stored-run count and the database verdict. `AGENTLENS_ORGANIZATION_SLUG`
+(default `local`) picks the tenant. Without a database the app runs exactly as before, in memory.
+
 ## Commands
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e "engine[dev]"
+.\.venv\Scripts\python.exe -m pip install -e "engine[dev,api,db]"
 
 .\.venv\Scripts\python.exe -m pytest -o addopts="" -q
 .\.venv\Scripts\python.exe -m ruff check engine
@@ -123,6 +149,8 @@ python -m venv .venv
 .\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv
 .\.venv\Scripts\agentlens.exe calibrate tests\fixtures\golden\support_sample.csv `
   --labels tests\fixtures\calibration\synthetic_support.labels.json --runs 3
+.\.venv\Scripts\alembic.exe -c engine\alembic.ini upgrade head   # create or upgrade the schema
+.\.venv\Scripts\alembic.exe -c engine\alembic.ini check          # models and migrations must agree
 .\.venv\Scripts\python.exe -m uvicorn agentlens.api.app:app --app-dir engine\src --port 8000
 ```
 
@@ -151,17 +179,34 @@ fake judge.
 | `AGENTLENS_MODEL_MAX_RETRIES` | no | `2` | retries on 429, 5xx, timeouts and connect errors |
 | `AGENTLENS_MODEL_MAX_TOKENS` | no | `4000` | completion cap |
 | `AGENTLENS_MODEL_TOKEN_PARAM` | no | `max_completion_tokens` | `max_tokens` for older gateways; gpt-5.x requires `max_completion_tokens` |
-| `AGENTLENS_MODEL_TEMPERATURE` | no | omitted | only set a number if the model accepts it; gpt-5.5 supports only `1` |
+| `AGENTLENS_MODEL_TEMPERATURE` | no | omitted | only set a number if the model accepts it; GPT-5.x accepts only the default |
 | `AGENTLENS_MODEL_JSON_MODE` | no | `1` | send `response_format: json_object`; set `0` if the gateway rejects it |
 | `AGENTLENS_MODEL_TRUST_ENV` | no | `1` | honour the system proxy; `0` bypasses it for a local or sidecar endpoint |
 | `AGENTLENS_MODEL_CALL_LOG` | no | — | JSONL path; one line per attempt with prompt hash, tokens, latency and outcome |
 | `AGENTLENS_MODEL_PRICE_INPUT_PER_MTOK` | no | — | USD per 1M prompt tokens; set with the output price or not at all |
 | `AGENTLENS_MODEL_PRICE_OUTPUT_PER_MTOK` | no | — | USD per 1M completion tokens |
 
-For the Azure `gpt-5.5` deployment used here, keep `AGENTLENS_MODEL_KIND=azure`,
-`AGENTLENS_MODEL_TOKEN_PARAM=max_completion_tokens`, leave `AGENTLENS_MODEL_TEMPERATURE` unset (the
-model accepts only the default), and keep `AGENTLENS_MODEL_TRUST_ENV=1`: the endpoint is
-VNet-restricted and the corporate proxy is the approved path.
+The current judge deployment is `gpt-5-mini`; the `gpt-5.5` deployment that produced the acceptance
+run is being retired. Keep `AGENTLENS_MODEL_KIND=azure` and
+`AGENTLENS_MODEL_TOKEN_PARAM=max_completion_tokens`, leave `AGENTLENS_MODEL_TEMPERATURE` unset (GPT-5.x
+accepts only the default), and set `AGENTLENS_MODEL_API_VERSION` to a version enabled for that
+deployment — `2024-10-21`, the code default, predates some GPT-5 deployments.
+
+`AGENTLENS_MODEL_BASE_URL` is the resource root (`https://<resource>.openai.azure.com` or
+`https://<resource>.cognitiveservices.azure.com`), not the portal's full endpoint URL: the provider
+appends `/openai/deployments/<deployment>/chat/completions?api-version=...` itself. A pasted
+`.../openai/responses?api-version=...` URL produces a request that cannot work.
+
+If a TLS-inspecting proxy (Forcepoint, Zscaler, …) signs the endpoint, every call fails with
+`CERTIFICATE_VERIFY_FAILED`. Export the interception root with `.\scripts\export-tls-roots.ps1` and
+point `SSL_CERT_FILE` at the bundle; `AGENTLENS_MODEL_TRUST_ENV=1` must stay on, since httpx reads
+that variable only then. CI should use the corporate CA bundle the platform team provides rather than
+an export from one laptop.
+
+The endpoint must also be reachable from where the engine runs. A resource with public network access
+disabled answers every authenticated call with `HTTP 403 Public access is disabled. Please configure
+private endpoint.` — that is a network policy, not a key problem, and no client setting can work
+around it.
 
 ```powershell
 $env:AGENTLENS_MODEL_BASE_URL = "https://your-endpoint/v1"
@@ -177,8 +222,9 @@ the model and deployment, so two models can never share a ledger record. A provi
 per call and the run continues; metrics that cannot be assessed lower coverage instead of scoring zero.
 
 The live endpoint path is covered by the Azure `gpt-5.5` acceptance run in `reports/live-one.json`:
-four judge calls, 16 of 16 findings with verified citations, and a code-computed verdict. The path is
-also covered by recorded-transport tests and a local HTTP smoke run against a stub model.
+four judge calls, 16 of 16 findings with verified citations, and a code-computed verdict. That
+deployment is being retired; the record stays as evidence. The path is also covered by
+recorded-transport tests and a local HTTP smoke run against a stub model.
 
 ## Rules that are not negotiable
 

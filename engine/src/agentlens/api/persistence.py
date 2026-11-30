@@ -1,0 +1,231 @@
+"""The optional link between the prototype API and the PostgreSQL ledger.
+
+The API stays runnable without a database: `Persister.from_env` returns None when
+`AGENTLENS_DATABASE_URL` is unset, and in that case runs live and die in memory as before. When a
+database is configured, a finished run is written to the ledger and recent runs are reloaded at
+start-up, so the console shows history across restarts and the evidence is queryable in SQL.
+
+Recording never fails the evaluation: a database error is reported on the run itself
+(`persist_error`) instead of turning a finished report into a failed run.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import Engine, func, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from agentlens.domain.conversation import Conversation as DomainConversation
+from agentlens.domain.conversation import Role, SourceKind, Turn
+from agentlens.store import (
+    Conversation as StoredConversation,
+)
+from agentlens.store import (
+    DatabaseSettings,
+    EvaluationRun,
+    Organization,
+    RecordedRun,
+    RunConversation,
+    engine_for,
+    probe,
+    record_report,
+    session_factory,
+    session_scope,
+)
+from agentlens.store.models import Turn as StoredTurn
+
+ENV_ORGANIZATION_SLUG = "AGENTLENS_ORGANIZATION_SLUG"
+ENV_HYDRATE_LIMIT = "AGENTLENS_HYDRATE_LIMIT"
+DEFAULT_ORGANIZATION_SLUG = "local"
+DEFAULT_HYDRATE_LIMIT = 20
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRun:
+    """One run read back from the ledger, with the conversations the console needs to render."""
+
+    run_key: str
+    created_at: str | None
+    report: dict[str, Any]
+    conversations: tuple[DomainConversation, ...]
+
+
+class Persister:
+    """A process-wide handle on the ledger for one organization."""
+
+    def __init__(
+        self,
+        *,
+        settings: DatabaseSettings,
+        organization_id: uuid.UUID,
+        slug: str,
+        engine: Engine,
+        sessions: sessionmaker[Session],
+    ) -> None:
+        self.settings = settings
+        self.organization_id = organization_id
+        self.slug = slug
+        self.engine = engine
+        self.sessions = sessions
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Persister:
+        values = dict(os.environ if env is None else env)
+        settings = DatabaseSettings.from_env(values)
+        slug = (values.get(ENV_ORGANIZATION_SLUG) or DEFAULT_ORGANIZATION_SLUG).strip().lower()
+        if not slug:
+            slug = DEFAULT_ORGANIZATION_SLUG
+
+        engine = engine_for(settings)
+        sessions = session_factory(engine)
+        try:
+            organization_id = _ensure_organization(sessions, slug)
+        except BaseException:
+            engine.dispose()
+            raise
+        return cls(
+            settings=settings,
+            organization_id=organization_id,
+            slug=slug,
+            engine=engine,
+            sessions=sessions,
+        )
+
+    def record(
+        self,
+        report: Mapping[str, Any],
+        conversations: Sequence[DomainConversation] = (),
+        *,
+        actor: str = "api",
+    ) -> RecordedRun:
+        with session_scope(self.sessions) as session:
+            return record_report(
+                session,
+                organization_id=self.organization_id,
+                report=report,
+                conversations=conversations,
+                actor=actor,
+            )
+
+    def recent(self, limit: int | None = None) -> list[StoredRun]:
+        with session_scope(self.sessions) as session:
+            runs = session.scalars(
+                select(EvaluationRun)
+                .where(EvaluationRun.organization_id == self.organization_id)
+                .order_by(EvaluationRun.created_at.desc())
+                .limit(limit or DEFAULT_HYDRATE_LIMIT)
+            ).all()
+            return [_bundle(session, run) for run in runs]
+
+    def count(self) -> int:
+        with session_scope(self.sessions) as session:
+            return (
+                session.scalar(
+                    select(func.count())
+                    .select_from(EvaluationRun)
+                    .where(EvaluationRun.organization_id == self.organization_id)
+                )
+                or 0
+            )
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "organization": {"slug": self.slug, "id": str(self.organization_id)},
+            "stored_runs": self.count(),
+            "database": probe(self.settings),
+        }
+
+    def close(self) -> None:
+        self.engine.dispose()
+
+
+def _ensure_organization(sessions: sessionmaker[Session], slug: str) -> uuid.UUID:
+    with session_scope(sessions) as session:
+        existing = session.scalars(
+            select(Organization).where(Organization.slug == slug)
+        ).first()
+        if existing is not None:
+            return existing.organization_id
+        organization = Organization(slug=slug, name=slug.replace("-", " ").title())
+        session.add(organization)
+        session.flush()
+        return organization.organization_id
+
+
+def _bundle(session: Session, run: EvaluationRun) -> StoredRun:
+    order = {
+        str(item.get("conversation_id")): index
+        for index, item in enumerate((run.report or {}).get("conversations", []))
+        if isinstance(item, dict)
+    }
+    rows = session.scalars(
+        select(StoredConversation)
+        .join(RunConversation, RunConversation.conversation_id == StoredConversation.conversation_id)
+        .where(RunConversation.run_id == run.run_id)
+    ).all()
+    conversations = [
+        conversation
+        for conversation in (_domain(session, row) for row in rows)
+        if conversation is not None
+    ]
+    conversations.sort(key=lambda item: order.get(item.conversation_id, len(order)))
+    return StoredRun(
+        run_key=run.run_key,
+        created_at=run.created_at.isoformat(timespec="seconds") if run.created_at else None,
+        report=dict(run.report or {}),
+        conversations=tuple(conversations),
+    )
+
+
+def _domain(session: Session, row: StoredConversation) -> DomainConversation | None:
+    """Rebuild the domain object. Returns None when no turns were stored: a report without turns
+    can still be listed, but there is no transcript to show."""
+    stored = session.scalars(
+        select(StoredTurn)
+        .where(StoredTurn.conversation_id == row.conversation_id)
+        .order_by(StoredTurn.index)
+    ).all()
+    if not stored:
+        return None
+    turns = tuple(
+        Turn(
+            index=turn.index,
+            role=Role(turn.role),
+            text=turn.text,
+            tool_name=turn.tool_name,
+            retrieved_context=turn.retrieved_context,
+            tool_payload=turn.tool_payload,
+            latency_ms=turn.latency_ms,
+            tokens=turn.tokens,
+        )
+        for turn in stored
+    )
+    return DomainConversation(
+        conversation_id=row.external_id,
+        turns=turns,
+        source_ref=row.source_ref,
+        agent_id=row.agent_id,
+        agent_version=row.agent_version,
+        intent=row.intent,
+        metadata=dict(row.meta or {}),
+        source=SourceKind(row.source_kind),
+        platform_run_id=row.platform_run_id,
+        platform_trace_id=row.platform_trace_id,
+        feedback=row.feedback,
+        reference_answer=row.reference_answer,
+        started_at=row.started_at,
+    )
+
+
+__all__ = [
+    "DEFAULT_HYDRATE_LIMIT",
+    "ENV_HYDRATE_LIMIT",
+    "ENV_ORGANIZATION_SLUG",
+    "Persister",
+    "StoredRun",
+]

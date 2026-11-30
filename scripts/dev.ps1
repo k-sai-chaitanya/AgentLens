@@ -18,7 +18,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $root ".venv\Scripts\python.exe"
 
 if (-not (Test-Path -LiteralPath $python)) {
-    throw "No .venv at $python. Create it once: python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e `"engine[dev]`""
+    throw "No .venv at $python. Create it once: python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -e `"engine[dev,api,db]`""
 }
 
 $envFile = Join-Path $PSScriptRoot "env.local.ps1"
@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath $envFile) {
 
 & $python -c "import agentlens" 2>$null
 if ($LASTEXITCODE -ne 0) {
-    throw "The engine is not importable. Run: $python -m pip install -e `"engine[dev]`""
+    throw "The engine is not importable. Run: $python -m pip install -e `"engine[dev,api,db]`""
 }
 
 Write-Host "api   http://127.0.0.1:$Port/api/health"
