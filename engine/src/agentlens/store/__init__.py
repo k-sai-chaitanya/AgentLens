@@ -4,7 +4,18 @@ The prototype API still keeps runs in memory; this package is the foundation the
 are built on. Importing it does not connect to anything.
 """
 
-from agentlens.store.ledger import LedgerError, RecordedRun, find_run, load_report, record_report
+from agentlens.store.ledger import (
+    LedgerError,
+    RecordedRun,
+    ReviewDecision,
+    ReviewItem,
+    find_run,
+    label_review,
+    list_reviews,
+    load_report,
+    record_report,
+    skip_review,
+)
 from agentlens.store.models import (
     AuditEntry,
     Base,
@@ -39,15 +50,20 @@ __all__ = [
     "RecordedRun",
     "RejectedFinding",
     "Review",
+    "ReviewDecision",
+    "ReviewItem",
     "RunConversation",
     "SourceConnection",
     "Turn",
     "engine_for",
     "find_run",
+    "label_review",
+    "list_reviews",
     "load_report",
     "probe",
     "record_report",
     "safe_target",
     "session_factory",
     "session_scope",
+    "skip_review",
 ]

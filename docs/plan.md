@@ -264,8 +264,15 @@ masked transcript with findings, all tenant-scoped and read-only (`engine/src/ag
 So does the write half: `POST /v1/evaluations` queues a run over pasted text or the sample, executes
 it in a background thread, records it to the ledger and exposes the job at `/v1/jobs/{id}`, with an
 `Idempotency-Key` returning the original job on a retry. `/v1/profiles` and `/v1/metrics` read the
-packaged configuration. File upload on `/v1`, authentication, the review and diff routes and the
-generated OpenAPI types remain.
+packaged configuration.
+
+Reviews are stored too: recording a report queues one review per rejected finding, the console's
+queue reads it, and a decision is final — `POST /v1/reviews/{id}/label` writes a 0-4 rating with its
+provenance, `/skip` records that no label will be given, and either is refused once a decision exists.
+`labels.value` became `rating` plus `provenance` in migration `d143dd0510b1` so the database speaks
+the same scale as `domain/labels.py` and ADR 0005.
+
+File upload on `/v1`, authentication, the diff route and the generated OpenAPI types remain.
 
 1. Plain PostgreSQL 16, Alembic baseline, `organization_id` on every table, audit log.
 2. Content-addressed ledger as ADR 0003 specifies; corrections supersede, never mutate.

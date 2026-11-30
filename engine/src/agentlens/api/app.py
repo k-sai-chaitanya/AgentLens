@@ -55,6 +55,7 @@ from agentlens.ingest import (
 from agentlens.ingest.mask import MaskedConversation, mask
 from agentlens.judges.base import ModelProvider, ProviderUsage
 from agentlens.judges.provider_openai import ModelSettings, provider_from_env
+from agentlens.store import LedgerError, ReviewItem
 
 LOGGER = logging.getLogger("agentlens.api")
 ROOT = Path(__file__).resolve().parents[4]
@@ -503,6 +504,33 @@ def _conversation(run: Run, conversation_id: str) -> dict[str, Any]:
         "findings": entry.get("findings", []),
         "rejected": entry.get("rejected", []),
         "not_assessable": entry.get("not_assessable", []),
+    }
+
+
+def _stored_reviews(persister: Persister, include_reviewed: bool) -> list[dict[str, Any]]:
+    """The console's review shape, read from the ledger."""
+    try:
+        items = persister.reviews(include_decided=include_reviewed)
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail=f"review queue unavailable: {exc}") from exc
+    return [_review_document(item) for item in items]
+
+
+def _review_document(item: ReviewItem) -> dict[str, Any]:
+    return {
+        "id": str(item.review_id),
+        "run_id": "db-" + item.run_key,
+        "conversation_id": item.conversation_id,
+        "metric_id": item.metric_id,
+        "raw": item.raw,
+        "confidence": item.confidence,
+        "rationale": item.rationale or "",
+        "reason": item.reason,
+        "evidence_verified": item.evidence_verified,
+        "created_at": item.created_at.isoformat(timespec="seconds"),
+        "reviewed": item.status != "open",
+        "status": item.status,
+        "rating": item.rating,
     }
 
 
@@ -973,17 +1001,34 @@ def conversation(run_id: str, conversation_id: str) -> dict[str, Any]:
 
 @app.get("/api/reviews")
 def reviews(include_reviewed: bool = False) -> list[dict[str, Any]]:
+    """The queue the console renders. Stored reviews when a ledger exists, in-memory ones otherwise."""
+    persister = persistence.current()
+    if persister is not None:
+        return _stored_reviews(persister, include_reviewed)
     return _reviews(include_reviewed=include_reviewed)
 
 
 @app.post("/api/reviews/{review_id}/reviewed")
 def mark_reviewed(review_id: str) -> dict[str, Any]:
+    """A stored review is skipped, which is a decision and is recorded as one."""
+    persister = persistence.current()
+    if persister is not None:
+        try:
+            decision = persister.skip(uuid.UUID(review_id), reviewer="console", note=None)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail="review not found") from exc
+        except LedgerError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:  # a malformed id cannot name a review
+            raise HTTPException(status_code=404, detail="review not found") from exc
+        return {"id": review_id, "reviewed": True, "status": decision.status}
+
     known = {item["id"] for item in _reviews(include_reviewed=True)}
     if review_id not in known:
         raise HTTPException(status_code=404, detail="review not found")
     with REVIEW_LOCK:
         REVIEWED.add(review_id)
-    return {"id": review_id, "reviewed": True}
+    return {"id": review_id, "reviewed": True, "status": "skipped"}
 
 
 @app.post("/api/reset")

@@ -154,12 +154,21 @@ reason instead of an empty list.
 | `GET /v1/evaluations/{run_key}/report` | the exact document the CLI writes |
 | `GET /v1/evaluations/{run_key}/conversations` | roster: turns, findings, rejected, score |
 | `GET /v1/evaluations/{run_key}/conversations/{id}` | masked transcript plus its findings |
+| `GET /v1/reviews` | review queue: rejected findings awaiting a decision |
+| `POST /v1/reviews/{id}/label` | record ground truth on the 0-4 scale (`409` if already decided) |
+| `POST /v1/reviews/{id}/skip` | record the decision not to label |
 
 A queued run executes in a background thread and is written to the ledger when it finishes, so the
 job registry is process-scoped while the result is durable: restarting loses in-flight jobs, never
 stored runs. Send `Idempotency-Key` to make a retried POST return the original job instead of a second
 run. Bad input is refused synchronously (`422`), a missing model endpoint for `judge=llm` answers
 `503`, and profile and metric reads work without a database.
+
+Recording a report also queues its rejected findings: each one becomes an open review with the
+reason its citation failed. The console's review page reads that queue, and `Mark reviewed` records a
+skip (`/v1/reviews/{id}/skip`) instead of keeping the state in the browser process. A label is the
+0-4 rating calibration is measured on, with `provenance` (`human`, `synthetic`, `model`) so the ADR
+0005 rule survives into the data; a review with a decision is never re-decided (`409`).
 
 Conversation ids come from the source (`support_sample.txt#1`, a sheet name), so they must be
 percent-encoded in the URL; the route accepts the whole remaining path for that reason.

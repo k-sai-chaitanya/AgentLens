@@ -30,13 +30,18 @@ from agentlens.store import (
     EvaluationRun,
     Organization,
     RecordedRun,
+    ReviewDecision,
+    ReviewItem,
     RunConversation,
     engine_for,
     find_run,
+    label_review,
+    list_reviews,
     probe,
     record_report,
     session_factory,
     session_scope,
+    skip_review,
 )
 from agentlens.store.models import Turn as StoredTurn
 
@@ -187,6 +192,53 @@ class Persister:
                     .where(EvaluationRun.organization_id == self.organization_id)
                 )
                 or 0
+            )
+
+    def reviews(self, *, include_decided: bool = False, limit: int = 200) -> list[ReviewItem]:
+        with session_scope(self.sessions) as session:
+            return list_reviews(
+                session,
+                self.organization_id,
+                include_decided=include_decided,
+                limit=limit,
+            )
+
+    def label(
+        self,
+        review_id: uuid.UUID,
+        *,
+        rating: int,
+        reason_code: str | None = None,
+        reviewer: str | None = None,
+        note: str | None = None,
+        provenance: str = "human",
+    ) -> ReviewDecision:
+        with session_scope(self.sessions) as session:
+            return label_review(
+                session,
+                organization_id=self.organization_id,
+                review_id=review_id,
+                rating=rating,
+                reason_code=reason_code,
+                reviewer=reviewer,
+                note=note,
+                provenance=provenance,
+            )
+
+    def skip(
+        self,
+        review_id: uuid.UUID,
+        *,
+        reviewer: str | None = None,
+        note: str | None = None,
+    ) -> ReviewDecision:
+        with session_scope(self.sessions) as session:
+            return skip_review(
+                session,
+                organization_id=self.organization_id,
+                review_id=review_id,
+                reviewer=reviewer,
+                note=note,
             )
 
     def status(self) -> dict[str, Any]:

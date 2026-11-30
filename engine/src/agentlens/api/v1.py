@@ -32,6 +32,7 @@ from agentlens.ingest import IngestError, parse_csv, parse_text
 from agentlens.ingest.mask import mask
 from agentlens.judges.base import ModelProvider
 from agentlens.judges.provider_openai import provider_from_env
+from agentlens.store import LedgerError
 from agentlens.store.session import probe
 from agentlens.store.settings import DatabaseSettings
 
@@ -355,6 +356,98 @@ def conversation(run_key: str, conversation_id: str) -> dict[str, Any]:
         "rejected": entry.get("rejected", []),
         "not_assessable": entry.get("not_assessable", []),
     }
+
+
+class ReviewLabel(BaseModel):
+    """The human ground truth for one rejected finding, on the 0-4 scale calibration uses."""
+
+    rating: int = Field(ge=0, le=4)
+    reason_code: str | None = Field(default=None, max_length=64)
+    reviewer: str | None = Field(default=None, max_length=255)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+@router.get("/reviews")
+def reviews(
+    include_decided: bool = False,
+    limit: int = Query(default=50, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """The review queue: rejected findings that no score used."""
+    persister = _ledger()
+    return [
+        {
+            "review_id": str(item.review_id),
+            "status": item.status,
+            "run_key": item.run_key,
+            "conversation_id": item.conversation_id,
+            "metric_id": item.metric_id,
+            "reason": item.reason,
+            "raw": item.raw,
+            "confidence": item.confidence,
+            "rationale": item.rationale,
+            "evidence_verified": item.evidence_verified,
+            "rating": item.rating,
+            "reviewer": item.reviewer,
+            "note": item.note,
+            "created_at": item.created_at.isoformat(timespec="seconds"),
+            "decided_at": item.decided_at.isoformat(timespec="seconds") if item.decided_at else None,
+        }
+        for item in persister.reviews(include_decided=include_decided, limit=limit)
+    ]
+
+
+@router.post("/reviews/{review_id}/label")
+def label_review_route(review_id: str, body: ReviewLabel) -> dict[str, Any]:
+    """Record ground truth. A review that already carries a decision is refused with 409."""
+    persister = _ledger()
+    decision = _decide(
+        persister,
+        review_id,
+        lambda parsed: persister.label(
+            parsed,
+            rating=body.rating,
+            reason_code=body.reason_code,
+            reviewer=body.reviewer,
+            note=body.note,
+        ),
+    )
+    return {
+        "review_id": str(decision.review_id),
+        "status": decision.status,
+        "rating": decision.rating,
+        "reason_code": decision.reason_code,
+        "provenance": decision.provenance,
+        "decided_at": decision.decided_at.isoformat(timespec="seconds")
+        if decision.decided_at
+        else None,
+    }
+
+
+@router.post("/reviews/{review_id}/skip")
+def skip_review_route(review_id: str) -> dict[str, Any]:
+    """Decide not to label this finding. Recorded as a decision, not as a deletion."""
+    persister = _ledger()
+    decision = _decide(persister, review_id, lambda parsed: persister.skip(parsed, reviewer="v1"))
+    return {
+        "review_id": str(decision.review_id),
+        "status": decision.status,
+        "decided_at": decision.decided_at.isoformat(timespec="seconds")
+        if decision.decided_at
+        else None,
+    }
+
+
+def _decide(persister: Persister, review_id: str, action: Any) -> Any:
+    try:
+        parsed = uuid.UUID(review_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="review not found") from exc
+    try:
+        return action(parsed)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="review not found") from exc
+    except LedgerError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _ledger() -> Persister:

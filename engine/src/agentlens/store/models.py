@@ -371,10 +371,20 @@ class Review(Base):
 
 
 class Label(Base):
-    """The ground truth a review produced, used by calibration and by judge agreement."""
+    """The ground truth a review produced, used by calibration and by judge agreement.
+
+    The rating is the same 0-4 scale `domain/labels.py` reads from a labelled-set file, so a label
+    captured here and a label exported from a spreadsheet mean the same thing. `provenance` keeps the
+    ADR 0005 rule visible in the data: only `human` labels may gate a release.
+    """
 
     __tablename__ = "labels"
-    __table_args__ = (Index("ix_labels_created_at", "organization_id", "created_at"),)
+    __table_args__ = (
+        UniqueConstraint("review_id", name="uq_labels_review_id"),
+        Index("ix_labels_created_at", "organization_id", "created_at"),
+        CheckConstraint("rating BETWEEN 0 AND 4", name="rating_range"),
+        CheckConstraint("provenance in ('human', 'synthetic', 'model')", name="provenance"),
+    )
 
     label_id: Mapped[uuid.UUID] = mapped_column(
         PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
@@ -386,8 +396,9 @@ class Label(Base):
         PgUUID(as_uuid=True), ForeignKey("reviews.review_id", ondelete="CASCADE")
     )
     metric_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    value: Mapped[str] = mapped_column(String(32), nullable=False)
+    rating: Mapped[int] = mapped_column(Integer, nullable=False)
     reason_code: Mapped[str | None] = mapped_column(String(64))
+    provenance: Mapped[str] = mapped_column(String(16), nullable=False, default="human")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

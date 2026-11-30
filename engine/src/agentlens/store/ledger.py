@@ -18,10 +18,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from agentlens.domain.conversation import Conversation as DomainConversation
@@ -31,8 +31,10 @@ from agentlens.store.models import (
     Conversation,
     EvaluationRun,
     Finding,
+    Label,
     Organization,
     RejectedFinding,
+    Review,
     RunConversation,
     Turn,
 )
@@ -40,6 +42,39 @@ from agentlens.store.models import (
 
 class LedgerError(ValueError):
     """A document cannot be recorded: missing tenant, unknown run to supersede, malformed report."""
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewItem:
+    """One queued review, with the claim it came from and any decision already taken."""
+
+    review_id: uuid.UUID
+    status: str
+    run_key: str
+    conversation_id: str
+    metric_id: str
+    reason: str
+    raw: int | None
+    confidence: float | None
+    rationale: str | None
+    evidence_verified: bool | None
+    created_at: datetime
+    decided_at: datetime | None
+    reviewer: str | None
+    note: str | None
+    rating: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewDecision:
+    """What a label or a skip did. A decision is never edited; a second one is refused."""
+
+    review_id: uuid.UUID
+    status: str
+    rating: int | None
+    reason_code: str | None
+    provenance: str | None
+    decided_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,13 +215,24 @@ def record_report(
                 rejected=False,
             )
         for finding in _sequence(entry.get("rejected"), "rejected"):
+            record = _mapping(finding, "rejected finding")
             _store_finding(
                 session,
                 organization_id=organization_id,
                 run_id=run.run_id,
                 conversation_id=conversation.conversation_id,
-                finding=_mapping(finding, "rejected finding"),
+                finding=record,
                 rejected=True,
+            )
+            session.add(
+                Review(
+                    organization_id=organization_id,
+                    run_id=run.run_id,
+                    conversation_id=conversation.conversation_id,
+                    metric_id=str(record.get("metric_id") or ""),
+                    reason=_rejection_reason(record),
+                    status="open",
+                )
             )
 
     session.add(
@@ -205,6 +251,164 @@ def record_report(
     )
     return RecordedRun(run.run_id, run_key, created=True, supersedes_run_key=supersedes_run_key)
 
+
+def list_reviews(
+    session: Session,
+    organization_id: uuid.UUID,
+    *,
+    include_decided: bool = False,
+    limit: int = 200,
+) -> list[ReviewItem]:
+    """The review queue, newest first: one row per rejected finding, with the claim attached."""
+    statement = (
+        select(
+            Review,
+            EvaluationRun.run_key,
+            Conversation.external_id,
+            RejectedFinding,
+            Label.rating,
+        )
+        .join(EvaluationRun, EvaluationRun.run_id == Review.run_id)
+        .join(Conversation, Conversation.conversation_id == Review.conversation_id)
+        .outerjoin(
+            RejectedFinding,
+            and_(
+                RejectedFinding.run_id == Review.run_id,
+                RejectedFinding.conversation_id == Review.conversation_id,
+                RejectedFinding.metric_id == Review.metric_id,
+            ),
+        )
+        .outerjoin(Label, Label.review_id == Review.review_id)
+        .where(Review.organization_id == organization_id)
+        .order_by(Review.created_at.desc())
+        .limit(limit)
+    )
+    if not include_decided:
+        statement = statement.where(Review.status == "open")
+
+    items: list[ReviewItem] = []
+    for review, run_key, external_id, rejected, rating in session.execute(statement):
+        items.append(
+            ReviewItem(
+                review_id=review.review_id,
+                status=review.status,
+                run_key=run_key,
+                conversation_id=external_id,
+                metric_id=review.metric_id,
+                reason=review.reason,
+                raw=None if rejected is None else rejected.raw,
+                confidence=None if rejected is None else rejected.confidence,
+                rationale=None if rejected is None else rejected.rationale,
+                evidence_verified=None if rejected is None else rejected.evidence_verified,
+                created_at=review.created_at,
+                decided_at=review.decided_at,
+                reviewer=review.reviewer,
+                note=review.note,
+                rating=rating,
+            )
+        )
+    return items
+
+
+def label_review(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    review_id: uuid.UUID,
+    rating: int,
+    reason_code: str | None = None,
+    reviewer: str | None = None,
+    note: str | None = None,
+    provenance: str = "human",
+) -> ReviewDecision:
+    """Record the human ground truth for one review. A review with a decision already is refused."""
+    if not 0 <= rating <= 4:
+        raise LedgerError(f"rating must be 0-4, got {rating}")
+    if provenance not in ("human", "synthetic", "model"):
+        raise LedgerError(f"provenance must be human, synthetic or model, got {provenance!r}")
+
+    review = _review(session, organization_id, review_id)
+    if review.status != "open":
+        raise LedgerError(f"review {review_id} is already {review.status}")
+
+    decided_at = datetime.now(UTC)
+    review.status = "labeled"
+    review.decided_at = decided_at
+    review.reviewer = reviewer
+    review.note = note
+    session.add(
+        Label(
+            organization_id=organization_id,
+            review_id=review.review_id,
+            metric_id=review.metric_id,
+            rating=rating,
+            reason_code=reason_code,
+            provenance=provenance,
+        )
+    )
+    session.add(
+        AuditEntry(
+            organization_id=organization_id,
+            actor=reviewer or "reviewer",
+            action="review.labeled",
+            entity_type="review",
+            entity_id=str(review_id),
+            payload={"rating": rating, "reason_code": reason_code, "provenance": provenance},
+        )
+    )
+    session.flush()
+    return ReviewDecision(
+        review.review_id, review.status, rating, reason_code, provenance, decided_at
+    )
+
+
+def skip_review(
+    session: Session,
+    *,
+    organization_id: uuid.UUID,
+    review_id: uuid.UUID,
+    reviewer: str | None = None,
+    note: str | None = None,
+) -> ReviewDecision:
+    """Decide not to label this finding. A skip is a decision, so it is recorded like one."""
+    review = _review(session, organization_id, review_id)
+    if review.status != "open":
+        raise LedgerError(f"review {review_id} is already {review.status}")
+
+    decided_at = datetime.now(UTC)
+    review.status = "skipped"
+    review.decided_at = decided_at
+    review.reviewer = reviewer
+    review.note = note
+    session.add(
+        AuditEntry(
+            organization_id=organization_id,
+            actor=reviewer or "reviewer",
+            action="review.skipped",
+            entity_type="review",
+            entity_id=str(review_id),
+            payload={"note": note},
+        )
+    )
+    session.flush()
+    return ReviewDecision(review.review_id, review.status, None, None, None, decided_at)
+
+
+def _review(session: Session, organization_id: uuid.UUID, review_id: uuid.UUID) -> Review:
+    review = session.get(Review, review_id)
+    if review is None or review.organization_id != organization_id:
+        raise LookupError(f"review {review_id} not found")
+    return review
+
+
+def _rejection_reason(finding: Mapping[str, Any]) -> str:
+    for citation in _sequence(finding.get("citations"), "citations"):
+        record = _mapping(citation, "citation")
+        if not bool(record.get("verified")):
+            return str(record.get("reason") or "citation did not verify")[:255]
+    if bool(finding.get("evidence_verified")):
+        return "superseded by a deterministic finding"
+    return "no verified citation"
 
 def _store_conversation(
     session: Session,
@@ -352,4 +556,15 @@ def _optional_float(value: object) -> float | None:
     return float(str(value))
 
 
-__all__ = ["LedgerError", "RecordedRun", "find_run", "load_report", "record_report"]
+__all__ = [
+    "LedgerError",
+    "RecordedRun",
+    "ReviewDecision",
+    "ReviewItem",
+    "find_run",
+    "label_review",
+    "list_reviews",
+    "load_report",
+    "record_report",
+    "skip_review",
+]
