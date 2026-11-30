@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -137,3 +138,68 @@ def test_another_organization_sees_nothing(
     finally:
         other.close()
         persistence.install(persister)
+
+def _wait_for_job(client: TestClient, job_id: str, timeout: float = 60.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = client.get(f"/v1/jobs/{job_id}").json()
+        if body["status"] in {"done", "error"}:
+            return body
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} did not finish in {timeout}s")
+
+
+def test_a_queued_run_is_executed_and_recorded(persister: Persister) -> None:
+    response = CLIENT.post(
+        "/v1/evaluations",
+        json={"source": "sample", "judge": "fake", "max_conversations": 2},
+    )
+
+    assert response.status_code == 202
+    queued = response.json()
+    assert queued["status"] in {"queued", "running"}
+    finished = _wait_for_job(CLIENT, queued["job_id"])
+
+    assert finished["status"] == "done", finished
+    assert finished["run_key"]
+    assert finished["overall"] is not None
+    stored = CLIENT.get(f"/v1/evaluations/{finished['run_key']}").json()
+    assert stored["run_key"] == finished["run_key"]
+    assert stored["sample_size"] == 2
+    assert CLIENT.get(f"/v1/evaluations/{finished['run_key']}/report").status_code == 200
+
+
+def test_an_idempotency_key_returns_the_same_job(persister: Persister) -> None:
+    headers = {"Idempotency-Key": "pytest-idempotency-1"}
+    body = {"source": "sample", "judge": "fake", "max_conversations": 1}
+
+    first = CLIENT.post("/v1/evaluations", json=body, headers=headers)
+    second = CLIENT.post("/v1/evaluations", json=body, headers=headers)
+
+    assert first.json()["job_id"] == second.json()["job_id"]
+    assert second.json()["idempotent"] is True
+    assert _wait_for_job(CLIENT, first.json()["job_id"])["status"] == "done"
+
+
+def test_bad_requests_are_refused_before_a_job_starts(persister: Persister) -> None:
+    assert (
+        CLIENT.post("/v1/evaluations", json={"source": "paste", "judge": "fake"}).status_code == 422
+    )
+    assert (
+        CLIENT.post(
+            "/v1/evaluations",
+            json={"source": "sample", "judge": "fake", "profile": "does-not-exist"},
+        ).status_code
+        == 422
+    )
+    assert (
+        CLIENT.post(
+            "/v1/evaluations",
+            json={"source": "sample", "judge": "fake", "max_conversations": 0},
+        ).status_code
+        == 422
+    )
+
+
+def test_an_unknown_job_is_404(persister: Persister) -> None:
+    assert CLIENT.get("/v1/jobs/job-does-not-exist").status_code == 404

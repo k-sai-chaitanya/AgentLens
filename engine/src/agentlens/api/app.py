@@ -37,17 +37,11 @@ from agentlens.api.persistence import DEFAULT_HYDRATE_LIMIT, ENV_HYDRATE_LIMIT, 
 from agentlens.api.platform import conversations as platform_conversations
 from agentlens.api.platform import get_agent as platform_agent
 from agentlens.api.platform import list_agents as list_platform_agents
+from agentlens.api.runs import SAMPLE, evaluate_conversations
+from agentlens.api.runs import profiles as _profiles
 from agentlens.api.v1 import router as v1_router
-from agentlens.domain.config import (
-    ConfigurationError,
-    Profile,
-    config_dir,
-    load_baseline,
-    load_catalogue,
-    load_profile,
-)
+from agentlens.domain.config import ConfigurationError, load_catalogue
 from agentlens.domain.conversation import Conversation, Role
-from agentlens.domain.rubric import load_rubrics
 from agentlens.ingest import (
     ImportResult,
     IngestError,
@@ -61,12 +55,9 @@ from agentlens.ingest import (
 from agentlens.ingest.mask import MaskedConversation, mask
 from agentlens.judges.base import ModelProvider, ProviderUsage
 from agentlens.judges.provider_openai import ModelSettings, provider_from_env
-from agentlens.pipeline.evaluate import evaluate
-from agentlens.pipeline.router import Capabilities, Mode, route
 
 LOGGER = logging.getLogger("agentlens.api")
 ROOT = Path(__file__).resolve().parents[4]
-SAMPLE = ROOT / "tests" / "fixtures" / "golden" / "support_sample.csv"
 STATIC = ROOT / "console" / "prototype"
 MAX_CONVERSATIONS = 500
 UPLOAD_SUFFIXES = {".txt", ".csv", ".json", ".jsonl", ".xlsx"}
@@ -264,14 +255,6 @@ UPLOADS: dict[str, UploadedSource] = {}
 UPLOAD_LOCK = threading.Lock()
 
 
-def _profiles() -> dict[str, Profile]:
-    catalogue = load_catalogue()
-    profiles: dict[str, Profile] = {}
-    for path in sorted((config_dir() / "profiles").glob("*.yaml")):
-        profile = load_profile(path.stem, catalogue)
-        profiles[profile.id] = profile
-    return profiles
-
 
 def _parse_document(name: str, text: str, data: bytes | None = None) -> ImportResult:
     suffix = Path(name).suffix.lower()
@@ -409,17 +392,6 @@ def _execute(run_id: str, request: EvaluationRequest, provider: ModelProvider | 
         conversations = _load_source(request)
         STORE.update(run_id, sample_size=len(conversations))
 
-        catalogue = load_catalogue()
-        profile = _profiles()[request.profile]
-        baseline = load_baseline(catalogue)
-        rubrics = load_rubrics()
-        capabilities = Capabilities.from_conversations(conversations, mode=Mode.PASSIVE)
-        routing = route(profile=profile, baseline=baseline, catalogue=catalogue, capabilities=capabilities)
-        STORE.update(
-            run_id,
-            expected_calls=len(conversations) * len(routing.judge_families),
-        )
-
         masked = {conversation.conversation_id: mask(conversation) for conversation in conversations}
         STORE.update(run_id, masked=masked)
 
@@ -428,14 +400,12 @@ def _execute(run_id: str, request: EvaluationRequest, provider: ModelProvider | 
             if provider is not None
             else None
         )
-        report = evaluate(
+        report = evaluate_conversations(
             conversations,
-            profile=profile,
-            baseline=baseline,
-            catalogue=catalogue,
-            rubrics=rubrics,
+            profile_id=request.profile,
             judge_name=request.judge,
             provider=usable,
+            on_routing=lambda expected: STORE.update(run_id, expected_calls=expected),
         )
         payload = report.to_dict()
         STORE.update(run_id, status="done", report=payload)

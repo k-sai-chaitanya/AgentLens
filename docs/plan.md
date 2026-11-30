@@ -261,7 +261,11 @@ storage failure is reported on the run (`persist_error`) instead of failing it.
 
 The read half of item 3 exists on `/v1`: summary, run list, one run, its report, its roster and a
 masked transcript with findings, all tenant-scoped and read-only (`engine/src/agentlens/api/v1.py`).
-Writes, authentication, the review and diff routes and the generated OpenAPI types remain.
+So does the write half: `POST /v1/evaluations` queues a run over pasted text or the sample, executes
+it in a background thread, records it to the ledger and exposes the job at `/v1/jobs/{id}`, with an
+`Idempotency-Key` returning the original job on a retry. `/v1/profiles` and `/v1/metrics` read the
+packaged configuration. File upload on `/v1`, authentication, the review and diff routes and the
+generated OpenAPI types remain.
 
 1. Plain PostgreSQL 16, Alembic baseline, `organization_id` on every table, audit log.
 2. Content-addressed ledger as ADR 0003 specifies; corrections supersede, never mutate.

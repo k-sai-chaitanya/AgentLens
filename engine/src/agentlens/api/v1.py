@@ -11,19 +11,83 @@ outage on a machine that simply has no database configured.
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+import threading
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from agentlens import __version__
 from agentlens.api import persistence
 from agentlens.api.persistence import Persister, StoredRun, StoredRunSummary
-from agentlens.domain.config import ConfigurationError
+from agentlens.api.runs import SAMPLE, evaluate_conversations
+from agentlens.api.runs import profiles as load_profiles
+from agentlens.domain.config import ConfigurationError, load_catalogue
+from agentlens.domain.conversation import Conversation
+from agentlens.ingest import IngestError, parse_csv, parse_text
 from agentlens.ingest.mask import mask
+from agentlens.judges.base import ModelProvider
+from agentlens.judges.provider_openai import provider_from_env
 from agentlens.store.session import probe
 from agentlens.store.settings import DatabaseSettings
 
 router = APIRouter(prefix="/v1")
+LOGGER = logging.getLogger("agentlens.api.v1")
+MAX_JOBS = 200
+
+
+class EvaluationRequest(BaseModel):
+    """A run over pasted text or the packaged sample. File uploads arrive with multipart."""
+
+    profile: str = "support"
+    judge: Literal["fake", "llm"] = "fake"
+    source: Literal["paste", "sample"] = "paste"
+    text: str | None = Field(default=None, max_length=10_000_000)
+    max_conversations: int = Field(default=4, ge=1, le=500)
+
+
+@dataclass
+class Job:
+    """A run in progress. Process-scoped by design; the result it produces is not."""
+
+    id: str
+    status: str
+    created_at: str
+    profile: str
+    judge: str
+    source: str
+    sample_size: int = 0
+    run_key: str | None = None
+    overall: float | None = None
+    coverage_pct: float | None = None
+    verdict: str | None = None
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "job_id": self.id,
+            "status": self.status,
+            "created_at": self.created_at,
+            "profile": self.profile,
+            "judge": self.judge,
+            "source": self.source,
+            "sample_size": self.sample_size,
+            "run_key": self.run_key,
+            "overall": self.overall,
+            "coverage_pct": self.coverage_pct,
+            "verdict": self.verdict,
+            "error": self.error,
+            "poll": f"/v1/jobs/{self.id}",
+        }
+
+
+JOBS: dict[str, Job] = {}
+IDEMPOTENCY: dict[str, str] = {}
+JOB_LOCK = threading.Lock()
 
 
 @router.get("/health")
@@ -45,6 +109,172 @@ def health() -> dict[str, Any]:
         "version": __version__,
         "database": database,
     }
+
+
+@router.get("/profiles")
+def profiles() -> list[dict[str, Any]]:
+    """The profiles a run may name, with the dimensions they cover."""
+    catalogue = load_catalogue()
+    result: list[dict[str, Any]] = []
+    for profile in load_profiles().values():
+        result.append(
+            {
+                "id": profile.id,
+                "name": profile.name,
+                "version": profile.version,
+                "description": profile.description,
+                "threshold": profile.threshold,
+                "min_coverage": profile.min_coverage,
+                "min_sample": profile.min_sample,
+                "metrics": len(profile.metrics),
+                "dimensions": sorted(
+                    {catalogue.require(item).dimension.value for item in profile.metrics}
+                ),
+            }
+        )
+    return result
+
+
+@router.get("/metrics")
+def metrics() -> list[dict[str, Any]]:
+    catalogue = load_catalogue()
+    return [
+        {
+            "id": metric.id,
+            "name": metric.name,
+            "dimension": metric.dimension.value,
+            "method": metric.method,
+            "tier": metric.tier,
+            "critical": metric.critical,
+            "kpi_only": metric.kpi_only,
+            "requires": list(metric.requires),
+        }
+        for metric in sorted(catalogue.metrics.values(), key=lambda item: item.id)
+    ]
+
+
+@router.post("/evaluations", status_code=202)
+def create_evaluation(
+    request: EvaluationRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    """Queue a run and return the job. The result is written to the ledger when it finishes."""
+    _ledger()
+    if idempotency_key:
+        with JOB_LOCK:
+            known = IDEMPOTENCY.get(idempotency_key)
+            job = JOBS.get(known) if known else None
+        if job is not None:
+            return {**job.as_dict(), "idempotent": True}
+
+    if request.profile not in load_profiles():
+        raise HTTPException(status_code=422, detail=f"unknown profile {request.profile!r}")
+    conversations = _conversations(request)
+    try:
+        provider = provider_from_env() if request.judge == "llm" else None
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    job = Job(
+        id="job-" + uuid.uuid4().hex[:12],
+        status="queued",
+        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        profile=request.profile,
+        judge=request.judge,
+        source=request.source,
+        sample_size=len(conversations),
+    )
+    with JOB_LOCK:
+        JOBS[job.id] = job
+        if idempotency_key:
+            IDEMPOTENCY[idempotency_key] = job.id
+        _trim_jobs()
+    threading.Thread(
+        target=_execute_job,
+        args=(job, conversations, request, provider),
+        name=job.id,
+        daemon=True,
+    ).start()
+    return job.as_dict()
+
+
+@router.get("/jobs/{job_id}")
+def job(job_id: str) -> dict[str, Any]:
+    with JOB_LOCK:
+        found = JOBS.get(job_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return found.as_dict()
+
+
+def _conversations(request: EvaluationRequest) -> list[Conversation]:
+    try:
+        if request.source == "sample":
+            if not SAMPLE.is_file():
+                raise HTTPException(status_code=500, detail=f"sample dataset not found: {SAMPLE}")
+            imported = parse_csv(SAMPLE.read_text(encoding="utf-8"), source_ref=SAMPLE.name)
+        else:
+            if not (request.text or "").strip():
+                raise HTTPException(status_code=422, detail="paste a conversation before evaluating")
+            imported = parse_text(request.text or "", source_ref="paste")
+    except IngestError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if imported.blocked:
+        raise HTTPException(
+            status_code=422, detail="import blocked: more than 20% of records are invalid"
+        )
+    conversations = list(imported.conversations[: request.max_conversations])
+    if not conversations:
+        raise HTTPException(status_code=422, detail="no valid conversations in the source")
+    return conversations
+
+
+def _execute_job(
+    job: Job,
+    conversations: list[Conversation],
+    request: EvaluationRequest,
+    provider: ModelProvider | None,
+) -> None:
+    job.status = "running"
+    try:
+        report = evaluate_conversations(
+            conversations,
+            profile_id=request.profile,
+            judge_name=request.judge,
+            provider=provider,
+        )
+        payload = report.to_dict()
+        persister = persistence.current()
+        if persister is None:
+            raise RuntimeError("ledger is not configured")
+        persister.record(payload, conversations, actor="v1")
+    except Exception as exc:  # a job must end in a status a client can read, never hang queued
+        LOGGER.exception("v1 job %s failed", job.id)
+        job.status = "error"
+        job.error = f"{type(exc).__name__}: {exc}"
+        return
+
+    score = _dict(payload.get("score"))
+    verdict = _dict(payload.get("verdict"))
+    job.run_key = str(payload.get("run_key"))
+    job.overall = score.get("overall")
+    job.coverage_pct = score.get("coverage_pct")
+    job.verdict = verdict.get("verdict")
+    job.status = "done"
+
+
+def _trim_jobs() -> None:
+    """Keep the registry bounded: oldest finished jobs go first. Call with JOB_LOCK held."""
+    if len(JOBS) <= MAX_JOBS:
+        return
+    for job_id in sorted(JOBS, key=lambda key: JOBS[key].created_at):
+        if JOBS[job_id].status in {"done", "error"}:
+            JOBS.pop(job_id, None)
+            for key, mapped in list(IDEMPOTENCY.items()):
+                if mapped == job_id:
+                    IDEMPOTENCY.pop(key, None)
+        if len(JOBS) <= MAX_JOBS:
+            return
 
 
 @router.get("/summary")

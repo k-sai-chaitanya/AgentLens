@@ -144,12 +144,22 @@ reason instead of an empty list.
 | Route | Returns |
 | --- | --- |
 | `GET /v1/health` | database verdict, target with the password hidden |
+| `GET /v1/profiles` | packaged profiles with thresholds and dimensions |
+| `GET /v1/metrics` | the metric catalogue |
+| `POST /v1/evaluations` | queue a run over pasted text or the sample; `202` with a job |
+| `GET /v1/jobs/{job_id}` | job status, and the `run_key` once it is stored |
 | `GET /v1/summary` | organization, stored-run count, newest run |
-| `GET /v1/evaluations?limit=` | runs, newest first (1–200) |
+| `GET /v1/evaluations?limit=` | runs, newest first (1-200) |
 | `GET /v1/evaluations/{run_key}` | one run's score, coverage, verdict, evidence, usage |
 | `GET /v1/evaluations/{run_key}/report` | the exact document the CLI writes |
 | `GET /v1/evaluations/{run_key}/conversations` | roster: turns, findings, rejected, score |
 | `GET /v1/evaluations/{run_key}/conversations/{id}` | masked transcript plus its findings |
+
+A queued run executes in a background thread and is written to the ledger when it finishes, so the
+job registry is process-scoped while the result is durable: restarting loses in-flight jobs, never
+stored runs. Send `Idempotency-Key` to make a retried POST return the original job instead of a second
+run. Bad input is refused synchronously (`422`), a missing model endpoint for `judge=llm` answers
+`503`, and profile and metric reads work without a database.
 
 Conversation ids come from the source (`support_sample.txt#1`, a sheet name), so they must be
 percent-encoded in the URL; the route accepts the whole remaining path for that reason.
