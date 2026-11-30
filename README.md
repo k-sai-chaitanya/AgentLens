@@ -154,6 +154,7 @@ reason instead of an empty list.
 | `GET /v1/evaluations/{run_key}/report` | the exact document the CLI writes |
 | `GET /v1/evaluations/{run_key}/conversations` | roster: turns, findings, rejected, score |
 | `GET /v1/evaluations/{run_key}/conversations/{id}` | masked transcript plus its findings |
+| `GET /v1/evaluations/{a}/diff/{b}` | what changed between two runs; `409` with reasons when they are not comparable |
 | `GET /v1/reviews` | review queue: rejected findings awaiting a decision |
 | `POST /v1/reviews/{id}/label` | record ground truth on the 0-4 scale (`409` if already decided) |
 | `POST /v1/reviews/{id}/skip` | record the decision not to label |
@@ -163,6 +164,12 @@ job registry is process-scoped while the result is durable: restarting loses in-
 stored runs. Send `Idempotency-Key` to make a retried POST return the original job instead of a second
 run. Bad input is refused synchronously (`422`), a missing model endpoint for `judge=llm` answers
 `503`, and profile and metric reads work without a database.
+
+`/v1/evaluations/{a}/diff/{b}` compares two stored runs: overall and coverage deltas, per-metric and
+per-conversation changes, and whether the verdict moved. It refuses with `409` and a reason list when
+the profile, the judge or the judge panel differ, because a difference between scores that do not
+mean the same thing is arithmetic, not evidence. The same computation is served to the console at
+`/api/evaluations/{a}/diff/{b}` for runs still in memory, so the browser never subtracts.
 
 Recording a report also queues its rejected findings: each one becomes an open review with the
 reason its citation failed. The console's review page reads that queue, and `Mark reviewed` records a

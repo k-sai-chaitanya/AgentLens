@@ -32,6 +32,7 @@ from agentlens.ingest import IngestError, parse_csv, parse_text
 from agentlens.ingest.mask import mask
 from agentlens.judges.base import ModelProvider
 from agentlens.judges.provider_openai import provider_from_env
+from agentlens.pipeline.diff import diff_reports
 from agentlens.store import LedgerError
 from agentlens.store.session import probe
 from agentlens.store.settings import DatabaseSettings
@@ -276,6 +277,23 @@ def _trim_jobs() -> None:
                     IDEMPOTENCY.pop(key, None)
         if len(JOBS) <= MAX_JOBS:
             return
+
+
+@router.get("/evaluations/{before_key}/diff/{after_key}")
+def evaluation_diff(before_key: str, after_key: str) -> dict[str, Any]:
+    """What changed between two stored runs. Refused when a score would not mean the same thing."""
+    persister = _ledger()
+    before = persister.report(before_key)
+    after = persister.report(after_key)
+    if before is None or after is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    payload = diff_reports(before, after)
+    if not payload["comparable"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "runs are not comparable", "reasons": payload["reasons"]},
+        )
+    return payload
 
 
 @router.get("/summary")

@@ -55,6 +55,7 @@ from agentlens.ingest import (
 from agentlens.ingest.mask import MaskedConversation, mask
 from agentlens.judges.base import ModelProvider, ProviderUsage
 from agentlens.judges.provider_openai import ModelSettings, provider_from_env
+from agentlens.pipeline.diff import diff_reports
 from agentlens.store import LedgerError, ReviewItem
 
 LOGGER = logging.getLogger("agentlens.api")
@@ -997,6 +998,24 @@ def conversation(run_id: str, conversation_id: str) -> dict[str, Any]:
     if run.report is None:
         raise HTTPException(status_code=409, detail=f"run is {run.status}")
     return _conversation(run, conversation_id)
+
+
+@app.get("/api/evaluations/{before_id}/diff/{after_id}")
+def diff_runs(before_id: str, after_id: str) -> dict[str, Any]:
+    """What changed between two runs, computed on the server so the browser never does the maths."""
+    before = STORE.get(before_id)
+    after = STORE.get(after_id)
+    if before is None or after is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    if before.report is None or after.report is None:
+        raise HTTPException(status_code=409, detail="both runs must be finished")
+    payload = diff_reports(before.report, after.report)
+    if not payload["comparable"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": "runs are not comparable", "reasons": payload["reasons"]},
+        )
+    return payload
 
 
 @app.get("/api/reviews")

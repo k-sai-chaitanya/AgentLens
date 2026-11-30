@@ -272,7 +272,12 @@ provenance, `/skip` records that no label will be given, and either is refused o
 `labels.value` became `rating` plus `provenance` in migration `d143dd0510b1` so the database speaks
 the same scale as `domain/labels.py` and ADR 0005.
 
-File upload on `/v1`, authentication, the diff route and the generated OpenAPI types remain.
+Two runs can be compared: `pipeline/diff.py` computes the deltas and `/v1/evaluations/{a}/diff/{b}`
+serves them, refusing (`409`, with reasons) when profile, judge or judge panel differ. The console has
+a compare page at `#/compare/{a}/{b}`, fed by the same function through `/api`, so no score arithmetic
+happens in the browser.
+
+File upload on `/v1`, authentication and the generated OpenAPI types remain.
 
 1. Plain PostgreSQL 16, Alembic baseline, `organization_id` on every table, audit log.
 2. Content-addressed ledger as ADR 0003 specifies; corrections supersede, never mutate.

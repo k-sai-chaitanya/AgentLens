@@ -85,6 +85,7 @@ a{color:inherit}
 .page-head .sub{color:var(--mut);font-size:16px;max-width:780px}
 .eyebrow{display:inline-block;font-size:10.5px;text-transform:uppercase;letter-spacing:.18em;color:var(--amber);font-weight:500}
 .head-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:none}
+.compare-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 18px}
 .back{display:inline-flex;align-items:center;gap:7px;color:var(--mut);text-decoration:none;font-size:13px;margin-bottom:12px}
 .back:hover{color:var(--mint)}
 .back .i{width:16px;height:16px}

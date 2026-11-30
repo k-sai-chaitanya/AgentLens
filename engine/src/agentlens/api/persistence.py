@@ -178,6 +178,14 @@ class Persister:
             run = find_run(session, self.organization_id, run_key)
             return None if run is None else _bundle(session, run)
 
+    def report(self, run_key: str) -> dict[str, Any] | None:
+        """The stored document only: a diff does not need the transcript."""
+        with session_scope(self.sessions) as session:
+            run = find_run(session, self.organization_id, run_key)
+            if run is None or run.report is None:
+                return None
+            return dict(run.report)
+
     def find_summary(self, run_key: str) -> StoredRunSummary | None:
         with session_scope(self.sessions) as session:
             run = find_run(session, self.organization_id, run_key)

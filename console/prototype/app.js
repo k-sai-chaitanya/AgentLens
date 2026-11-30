@@ -35,6 +35,7 @@ const TITLES = {
   run: 'Run results',
   evidence: 'Transcript & evidence',
   review: 'Review queue',
+  compare: 'Compare runs',
   profiles: 'Profiles & metrics',
 };
 
@@ -243,6 +244,14 @@ function currentRoute() {
   if (parts[0] === 'evaluate') return { name: 'evaluate', path: '/evaluate' };
   if (parts[0] === 'review') return { name: 'review', path: '/review' };
   if (parts[0] === 'profiles') return { name: 'profiles', path: '/profiles' };
+  if (parts[0] === 'compare' && parts.length === 3) {
+    return {
+      name: 'compare',
+      a: decodeURIComponent(parts[1]),
+      b: decodeURIComponent(parts[2]),
+      path: '/compare/' + parts[1] + '/' + parts[2],
+    };
+  }
   if (parts[0] === 'runs') {
     if (parts.length === 1) return { name: 'runs', path: '/runs' };
     if (parts.length === 2) return { name: 'run', id: decodeURIComponent(parts[1]), path: `/runs/${parts[1]}` };
@@ -281,6 +290,7 @@ async function render() {
     else if (route.name === 'run') html = await viewRun(route);
     else if (route.name === 'evidence') html = await viewEvidence(route);
     else if (route.name === 'review') html = await viewReview();
+    else if (route.name === 'compare') html = await viewCompare(route);
     else if (route.name === 'profiles') html = viewProfiles();
     else html = await viewOverview();
   } catch (error) {
@@ -1229,9 +1239,10 @@ async function viewRun(route) {
     state.pollRun = route.id;
     return progressPanel(summary);
   }
-  const [report, conversations] = await Promise.all([
+  const [report, conversations, allRuns] = await Promise.all([
     api(`/evaluations/${id}/report`),
     api(`/evaluations/${id}/conversations`),
+    api('/evaluations'),
   ]);
   const profile = profileOf(summary.profile);
   const verdict = String(summary.verdict || (report.verdict && report.verdict.verdict) || 'INCONCLUSIVE').toUpperCase();
@@ -1247,6 +1258,17 @@ async function viewRun(route) {
   const usage = report.judge_usage || null;
   const notAssessable = metrics.filter((metric) => metric.status === 'not_assessable').length;
   const applicable = metrics.length - notAssessable;
+  const comparisons = allRuns
+    .filter((run) => run.id !== summary.id && run.status === 'done')
+    .slice(0, 4);
+  const compareStrip = comparisons.length
+    ? `<div class="compare-strip"><span class="eyebrow">Compare with</span>${comparisons
+        .map(
+          (run) =>
+            `<a class="btn ghost sm" href="#/compare/${esc(summary.id)}/${esc(run.id)}">${esc(shortId(run.id))} · ${num(run.overall, 1)}</a>`,
+        )
+        .join('')}</div>`
+    : '';
 
   return `
     <a class="back" href="#/runs">${icon('back')} All runs</a>
@@ -1263,6 +1285,8 @@ async function viewRun(route) {
         <a class="btn ghost sm" href="#/evaluate">New run</a>
       </div>
     </header>
+
+    ${compareStrip}
 
     <section class="verdict-panel ${cls}">
       <div class="ring" style="--pct:${Math.max(0, Math.min(100, overall))};--ring:${ring}">
@@ -1578,6 +1602,101 @@ function bindReview() {
       }
     });
   });
+}
+
+/* ------------------------------------------------------------------ compare */
+
+async function viewCompare(route) {
+  const left = encodeURIComponent(route.a);
+  const right = encodeURIComponent(route.b);
+  const [before, after] = await Promise.all([api(`/evaluations/${left}`), api(`/evaluations/${right}`)]);
+  let diff = null;
+  let reasons = [];
+  try {
+    diff = await api(`/evaluations/${left}/diff/${right}`);
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    try {
+      reasons = JSON.parse(error.message).reasons || [];
+    } catch (parseError) {
+      reasons = [error.message];
+    }
+  }
+
+  const header = `
+    <a class="back" href="#/runs/${left}">${icon('back')} Run ${esc(shortId(route.a))}</a>
+    <header class="page-head">
+      <div>
+        <span class="eyebrow">Compare</span>
+        <h1>${esc(shortId(route.a))} <em>against</em> ${esc(shortId(route.b))}</h1>
+        <p class="sub">${esc(when(before.created_at))} → ${esc(when(after.created_at))} · the server computes the differences from the two stored reports.</p>
+      </div>
+      <div class="head-actions">${verdictPill(before.verdict, before.status)} ${verdictPill(after.verdict, after.status)}</div>
+    </header>`;
+
+  if (!diff) {
+    return `${header}
+      <section class="panel error-panel"><div class="empty">
+        <h2>These runs are not comparable</h2>
+        <p>A difference between them would be arithmetic on scores that do not mean the same thing.</p>
+        <ul class="reasons">${reasons.map((reason) => `<li>${icon('alert', 'bad')}<span>${esc(reason)}</span></li>`).join('')}</ul>
+        <a class="btn ghost" href="#/runs">Back to runs</a>
+      </div></section>`;
+  }
+
+  const fmt = (value) => (value == null ? '—' : num(value, 1));
+  const change = (value) => {
+    if (value == null || value === 0) return '<span class="pill muted">no change</span>';
+    return `<span class="pill ${value > 0 ? 'ok' : 'alert'}">${value > 0 ? '+' : ''}${num(value, 1)}</span>`;
+  };
+
+  const metricRows = diff.metrics
+    .map(
+      (row) => `<tr>
+        <td><span class="metric-id">${esc(row.metric_id)}</span></td>
+        <td>${esc(row.name || '—')}</td>
+        <td class="num">${fmt(row.before)}</td>
+        <td class="num">${fmt(row.after)}</td>
+        <td class="num">${change(row.delta)}</td>
+        <td>${esc(row.status_after || row.status_before || '—')}</td>
+      </tr>`,
+    )
+    .join('');
+
+  const conversationRows = diff.conversations
+    .map(
+      (row) => `<tr>
+        <td>${esc(row.conversation_id)}</td>
+        <td class="num">${fmt(row.before)}</td>
+        <td class="num">${fmt(row.after)}</td>
+        <td class="num">${change(row.delta)}</td>
+      </tr>`,
+    )
+    .join('');
+
+  return `${header}
+    <div class="stats">
+      <article class="stat"><span class="stat-label">Overall</span><b>${fmt(diff.before.overall)} → ${fmt(diff.after.overall)}</b><small>${change(diff.delta.overall)}</small></article>
+      <article class="stat"><span class="stat-label">Coverage</span><b>${int(diff.before.coverage_pct)}% → ${int(diff.after.coverage_pct)}%</b><small>${change(diff.delta.coverage_pct)}</small></article>
+      <article class="stat"><span class="stat-label">Verdict</span><b>${esc(diff.verdict.before)} → ${esc(diff.verdict.after)}</b><small>${diff.verdict.changed ? 'changed' : 'unchanged'}</small></article>
+      <article class="stat"><span class="stat-label">Sample</span><b>${diff.before.sample_size} → ${diff.after.sample_size}</b><small>conversations assessed</small></article>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><div><h2>Metrics</h2><p>Before → after, with the signed change.</p></div></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Metric</th><th>Name</th><th class="num">Before</th><th class="num">After</th><th class="num">Change</th><th>Status</th></tr></thead>
+        <tbody>${metricRows || '<tr><td colspan="6">No metrics in either run.</td></tr>'}</tbody>
+      </table></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><div><h2>Conversations</h2><p>Per-conversation score, newest run on the right.</p></div></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Conversation</th><th class="num">Before</th><th class="num">After</th><th class="num">Change</th></tr></thead>
+        <tbody>${conversationRows || '<tr><td colspan="4">No conversations in either run.</td></tr>'}</tbody>
+      </table></div>
+    </section>`;
 }
 
 /* ------------------------------------------------------------------ profiles */
