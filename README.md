@@ -135,6 +135,25 @@ longer looks like a fresh install: the console marks stored runs `saved`, and `G
 reports the organization, the stored-run count and the database verdict. `AGENTLENS_ORGANIZATION_SLUG`
 (default `local`) picks the tenant. Without a database the app runs exactly as before, in memory.
 
+### `/v1` — the ledger, read-only
+
+The console talks to `/api`; `/v1` is the same data for any other client, tenant-scoped by
+`AGENTLENS_ORGANIZATION_SLUG` and read-only. Without a database these routes answer `503` with the
+reason instead of an empty list.
+
+| Route | Returns |
+| --- | --- |
+| `GET /v1/health` | database verdict, target with the password hidden |
+| `GET /v1/summary` | organization, stored-run count, newest run |
+| `GET /v1/evaluations?limit=` | runs, newest first (1–200) |
+| `GET /v1/evaluations/{run_key}` | one run's score, coverage, verdict, evidence, usage |
+| `GET /v1/evaluations/{run_key}/report` | the exact document the CLI writes |
+| `GET /v1/evaluations/{run_key}/conversations` | roster: turns, findings, rejected, score |
+| `GET /v1/evaluations/{run_key}/conversations/{id}` | masked transcript plus its findings |
+
+Conversation ids come from the source (`support_sample.txt#1`, a sheet name), so they must be
+percent-encoded in the URL; the route accepts the whole remaining path for that reason.
+
 ## Commands
 
 ```powershell

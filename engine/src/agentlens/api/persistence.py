@@ -32,6 +32,7 @@ from agentlens.store import (
     RecordedRun,
     RunConversation,
     engine_for,
+    find_run,
     probe,
     record_report,
     session_factory,
@@ -53,6 +54,49 @@ class StoredRun:
     created_at: str | None
     report: dict[str, Any]
     conversations: tuple[DomainConversation, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRunSummary:
+    """A run without its conversations: what a list view needs and nothing more."""
+
+    run_key: str
+    created_at: str | None
+    report: dict[str, Any]
+    supersedes_run_key: str | None
+
+
+_singleton: Persister | None = None
+_singleton_error: str | None = None
+
+
+def configure(env: Mapping[str, str] | None = None) -> Persister | None:
+    """Try to open the ledger once. A failure is recorded, not raised: the API must still boot."""
+    global _singleton, _singleton_error
+    try:
+        persister = Persister.from_env(env)
+    except Exception as exc:  # missing DSN, unreachable server, unreadable schema
+        install(None)
+        _singleton_error = f"{type(exc).__name__}: {exc}"
+        return None
+    install(persister)
+    return persister
+
+
+def install(persister: Persister | None) -> None:
+    """Replace the process-wide handle. Used by `configure` and by tests."""
+    global _singleton, _singleton_error
+    _singleton = persister
+    if persister is not None:
+        _singleton_error = None
+
+
+def current() -> Persister | None:
+    return _singleton
+
+
+def current_error() -> str | None:
+    return _singleton_error
 
 
 class Persister:
@@ -114,13 +158,25 @@ class Persister:
 
     def recent(self, limit: int | None = None) -> list[StoredRun]:
         with session_scope(self.sessions) as session:
-            runs = session.scalars(
-                select(EvaluationRun)
-                .where(EvaluationRun.organization_id == self.organization_id)
-                .order_by(EvaluationRun.created_at.desc())
-                .limit(limit or DEFAULT_HYDRATE_LIMIT)
-            ).all()
-            return [_bundle(session, run) for run in runs]
+            rows = _run_rows(session, self.organization_id, limit or DEFAULT_HYDRATE_LIMIT)
+            return [_bundle(session, run) for run in rows]
+
+    def list_runs(self, limit: int = DEFAULT_HYDRATE_LIMIT) -> list[StoredRunSummary]:
+        with session_scope(self.sessions) as session:
+            return [
+                _summary_row(run)
+                for run in _run_rows(session, self.organization_id, limit)
+            ]
+
+    def get(self, run_key: str) -> StoredRun | None:
+        with session_scope(self.sessions) as session:
+            run = find_run(session, self.organization_id, run_key)
+            return None if run is None else _bundle(session, run)
+
+    def find_summary(self, run_key: str) -> StoredRunSummary | None:
+        with session_scope(self.sessions) as session:
+            run = find_run(session, self.organization_id, run_key)
+            return None if run is None else _summary_row(run)
 
     def count(self) -> int:
         with session_scope(self.sessions) as session:
@@ -155,6 +211,26 @@ def _ensure_organization(sessions: sessionmaker[Session], slug: str) -> uuid.UUI
         session.add(organization)
         session.flush()
         return organization.organization_id
+
+
+def _run_rows(session: Session, organization_id: uuid.UUID, limit: int) -> list[EvaluationRun]:
+    return list(
+        session.scalars(
+            select(EvaluationRun)
+            .where(EvaluationRun.organization_id == organization_id)
+            .order_by(EvaluationRun.created_at.desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+def _summary_row(run: EvaluationRun) -> StoredRunSummary:
+    return StoredRunSummary(
+        run_key=run.run_key,
+        created_at=run.created_at.isoformat(timespec="seconds") if run.created_at else None,
+        report=dict(run.report or {}),
+        supersedes_run_key=run.supersedes_run_key,
+    )
 
 
 def _bundle(session: Session, run: EvaluationRun) -> StoredRun:
@@ -228,4 +304,9 @@ __all__ = [
     "ENV_ORGANIZATION_SLUG",
     "Persister",
     "StoredRun",
+    "StoredRunSummary",
+    "configure",
+    "current",
+    "current_error",
+    "install",
 ]

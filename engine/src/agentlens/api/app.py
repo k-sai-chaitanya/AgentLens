@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from agentlens import __version__
+from agentlens.api import persistence
 from agentlens.api.persistence import DEFAULT_HYDRATE_LIMIT, ENV_HYDRATE_LIMIT, Persister
 from agentlens.api.platform import conversations as platform_conversations
 from agentlens.api.platform import get_agent as platform_agent
@@ -631,8 +632,6 @@ def _seed_demo_run() -> None:
     )
 
 
-PERSISTER: Persister | None = None
-PERSIST_ERROR: str | None = None
 HYDRATED_RUNS = 0
 
 
@@ -645,17 +644,6 @@ def _hydrate_limit() -> int:
     except ValueError:
         LOGGER.warning("ignoring %s=%r: not a number", ENV_HYDRATE_LIMIT, raw)
         return DEFAULT_HYDRATE_LIMIT
-
-
-def _configure_persistence() -> Persister | None:
-    """Open the ledger when the deployment has a database. A failure is reported, not fatal."""
-    global PERSIST_ERROR
-    try:
-        return Persister.from_env()
-    except (ConfigurationError, SQLAlchemyError, LookupError) as exc:
-        PERSIST_ERROR = f"{type(exc).__name__}: {exc}"
-        LOGGER.warning("ledger unavailable, runs stay in memory: %s", PERSIST_ERROR)
-        return None
 
 
 def _hydrate_from_ledger(persister: Persister) -> int:
@@ -706,7 +694,7 @@ def _hydrate_from_ledger(persister: Persister) -> int:
 
 def _persist(run_id: str, payload: dict[str, Any], conversations: list[Conversation]) -> None:
     """Write a finished run to the ledger. A storage failure is reported on the run, not hidden."""
-    persister = PERSISTER
+    persister = persistence.current()
     if persister is None:
         return
     try:
@@ -718,9 +706,10 @@ def _persist(run_id: str, payload: dict[str, Any], conversations: list[Conversat
     STORE.update(run_id, persisted=True)
 
 
-PERSISTER = _configure_persistence()
-if PERSISTER is not None:
-    HYDRATED_RUNS = _hydrate_from_ledger(PERSISTER)
+persistence.configure()
+_hydrated_persister = persistence.current()
+if _hydrated_persister is not None:
+    HYDRATED_RUNS = _hydrate_from_ledger(_hydrated_persister)
 
 if not STORE.list():
     _seed_demo_run()
@@ -748,16 +737,17 @@ def health() -> dict[str, str]:
 @app.get("/api/system")
 def system() -> dict[str, Any]:
     """What the console needs to describe this deployment: version, ledger and run population."""
+    persister = persistence.current()
     ledger: dict[str, Any] = {
-        "configured": PERSISTER is not None,
-        "error": PERSIST_ERROR,
+        "configured": persister is not None,
+        "error": persistence.current_error(),
         "organization": None,
         "stored_runs": 0,
         "database": None,
     }
-    if PERSISTER is not None:
+    if persister is not None:
         try:
-            ledger.update(PERSISTER.status())
+            ledger.update(persister.status())
         except SQLAlchemyError as exc:
             ledger["error"] = f"{type(exc).__name__}: {exc}"
     return {
