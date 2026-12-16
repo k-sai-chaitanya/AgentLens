@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from agentlens.api.platform import conversations as platform_conversations
 from agentlens.api.platform import list_agents
 from agentlens.domain.config import ConfigurationError
 from agentlens.ingest import IngestError
+from agentlens.judges.base import ProviderError, ProviderUsage
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "fixtures" / "golden" / "support_sample.csv"
@@ -152,14 +154,17 @@ def test_upload_endpoint_parses_csv_and_keeps_it_for_the_run() -> None:
     assert [conversation.conversation_id for conversation in conversations] == ["c-1042", "c-0877"]
 
 
-def test_upload_endpoint_rejects_pdf_with_415() -> None:
+def test_upload_endpoint_refuses_an_unreadable_pdf() -> None:
     response = CLIENT.post(
         "/api/uploads",
-        json={"name": "incident_report.pdf", "text": "%PDF-1.7 sample"},
+        json={
+            "name": "incident_report.pdf",
+            "data_base64": base64.b64encode(b"%PDF-1.7 sample").decode("ascii"),
+        },
     )
 
-    assert response.status_code == 415
-    assert "not accepted" in response.json()["detail"]
+    assert response.status_code == 400
+    assert "not a readable PDF" in response.json()["detail"]
 
 
 def test_upload_endpoint_reports_a_blocked_import() -> None:
@@ -240,3 +245,49 @@ def test_platform_run_rejects_a_range_outside_the_recording() -> None:
                 platform_to=date(2030, 1, 2),
             )
         )
+
+class _ProbeProvider:
+    name = "probe"
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+
+    def complete(self, *, system: str, prompt: str) -> str:
+        if self.fail:
+            raise ProviderError("ProxyError: 504 Unknown Host")
+        return '{"ok": true}'
+
+    def usage(self) -> ProviderUsage:
+        return ProviderUsage(
+            provider="azure",
+            model="gpt-5.6-sol",
+            deployment="gpt-5.6-sol",
+            calls=1,
+            attempts=1,
+            prompt_tokens=9,
+            completion_tokens=3,
+        )
+
+
+def test_model_test_reports_reachability(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("agentlens.api.app.provider_from_env", lambda: _ProbeProvider())
+
+    response = CLIENT.post("/api/model/test")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["usage"]["model"] == "gpt-5.6-sol"
+
+
+def test_model_test_reports_the_transport_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "agentlens.api.app.provider_from_env", lambda: _ProbeProvider(fail=True)
+    )
+
+    response = CLIENT.post("/api/model/test")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert "504" in body["error"]

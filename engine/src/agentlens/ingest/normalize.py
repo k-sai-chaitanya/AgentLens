@@ -28,6 +28,9 @@ class ParsedTurn:
     tool_payload: str | None = None
     latency_ms: int | None = None
     tokens: int | None = None
+    timestamp: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
 
 
 def make_conversation(
@@ -61,6 +64,9 @@ def make_conversation(
             tool_payload=turn.tool_payload,
             latency_ms=turn.latency_ms,
             tokens=turn.tokens,
+            timestamp=turn.timestamp,
+            start_ms=turn.start_ms,
+            end_ms=turn.end_ms,
         )
         for index, turn in enumerate(turns, start=1)
     )

@@ -28,6 +28,11 @@ class Limits:
     hard_max_conversations: int = 5_000
     max_turns: int = 200
     max_message_chars: int = 20_000
+    #: Extraction limits. They bound a decoder before the conversation limits above are applied.
+    max_pages: int = 500
+    max_extracted_chars: int = 5_000_000
+    max_audio_seconds: int = 1_800
+    max_audio_bytes: int = 200 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,10 +45,14 @@ class Rejected:
 
 @dataclass(frozen=True, slots=True)
 class ImportResult:
-    """The verifiable outcome of one import."""
+    """The verifiable outcome of one import, plus the mapping provenance when one was used."""
 
     conversations: tuple[Conversation, ...]
     rejected: tuple[Rejected, ...]
+    warnings: tuple[str, ...] = ()
+    profile_id: str | None = None
+    mapping_version: int | None = None
+    source_format: str | None = None
 
     @property
     def conversation_count(self) -> int:

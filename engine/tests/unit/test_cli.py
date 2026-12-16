@@ -64,7 +64,7 @@ def test_too_much_invalid_input_exits_three(tmp_path: Path, capsys: pytest.Captu
 
 
 def test_unsupported_file_type_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    path = _write(tmp_path, "report.pdf", "%PDF-1.7")
+    path = _write(tmp_path, "report.exe", "MZ")
 
     assert main(["ingest", str(path)]) == 2
 
@@ -134,6 +134,8 @@ def test_evaluate_reports_a_full_run_and_exits_inconclusive(capsys: pytest.Captu
     assert report["critical_failures"] == 1
     assert report["score"]["coverage_pct"] == 90
     assert report["judge"]["name"] == "fake"
+    assert report["judge"]["placeholder"] is True
+    assert "pipeline check" in report["judge"]["note"]
     assert len(report["conversations"]) == 4
     assert report["routing"]["coverage_pct"] == 90
     assert report["judge_calls"] == {"total": 16, "ok": 16, "invalid": 0, "provider": 0}
@@ -438,3 +440,62 @@ def test_calibrate_writes_the_report_file(
     document = json.loads(destination.read_text(encoding="utf-8"))
     assert document["agreement"]["n"] == 56
     assert "report written to" in capsys.readouterr().out
+
+def test_inspect_suggests_a_profile_and_previews(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(
+        tmp_path,
+        "tickets.csv",
+        "Ticket ID,From,Body\n"
+        "T-1,Customer,My VPN drops every few minutes\n"
+        "T-1,Support Bot,Reinstall the GlobalConnect client\n",
+    )
+
+    assert main(["inspect", str(path), "--json"]) == 0
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["detected"]["format"] == "csv"
+    assert report["suggestion"]["source"] == "heuristic"
+    assert report["imported"]["conversations"] == 1
+    assert report["preview"][0]["conversation_id"] == "T-1"
+
+
+def test_inspect_audio_exits_two_with_the_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "call.mp3"
+    path.write_bytes(b"ID3\x03\x00\x00\x00\x00\x00\x00")
+
+    assert main(["inspect", str(path)]) == 2
+
+    assert "audioTranscriptions" in capsys.readouterr().err
+
+
+def test_ingest_accepts_a_source_profile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(tmp_path, "sample.csv", CSV)
+
+    assert main(["ingest", str(path), "--source-profile", "canonical-csv"]) == 0
+
+    output = capsys.readouterr().out
+    assert "mapped with canonical-csv@1 (csv)" in output
+    assert "2 conversations, 4 turns" in output
+
+
+def test_evaluate_concurrency_does_not_change_the_report(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["evaluate", str(GOLDEN), "--json", "--concurrency", "1"]) == 4
+    serial = json.loads(capsys.readouterr().out)
+
+    assert main(["evaluate", str(GOLDEN), "--json", "--concurrency", "4"]) == 4
+    concurrent = json.loads(capsys.readouterr().out)
+
+    assert serial == concurrent
+
+
+def test_evaluate_rejects_a_zero_concurrency(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["evaluate", str(GOLDEN), "--concurrency", "0"]) == 2
+    assert "workers must be at least 1" in capsys.readouterr().err

@@ -33,6 +33,7 @@ from agentlens.ingest import (
     parse_text,
     parse_xlsx,
 )
+from agentlens.ingest.parse import inspect_document, parse_document, parse_with_profile
 from agentlens.judges.base import JudgeError, ModelProvider
 from agentlens.judges.panel import JUDGE_NAMES
 from agentlens.judges.provider_openai import provider_from_env
@@ -45,7 +46,7 @@ from agentlens.pipeline.calibration import (
     CalibrationReport,
     calibrate,
 )
-from agentlens.pipeline.evaluate import EvaluationReport, evaluate
+from agentlens.pipeline.evaluate import DEFAULT_WORKERS, EvaluationReport, evaluate
 from agentlens.pipeline.router import Capabilities, Mode, RoutingResult, route
 
 _PARSERS: dict[str, Callable[..., ImportResult]] = {
@@ -60,7 +61,21 @@ _BINARY_PARSERS: dict[str, Callable[..., ImportResult]] = {
     ".xlsx": parse_xlsx,
 }
 
-_ACCEPTED = ", ".join(sorted({*_PARSERS, *_BINARY_PARSERS}))
+_ACCEPTED = ", ".join(
+    sorted(
+        {
+            *_PARSERS,
+            *_BINARY_PARSERS,
+            ".pdf",
+            ".docx",
+            ".tsv",
+            ".mp3",
+            ".wav",
+            ".m4a",
+            ".mp4",
+        }
+    )
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -72,9 +87,33 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
 
     ingest = commands.add_parser("ingest", help="parse a conversation file and print the import report")
-    ingest.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl or .xlsx")
+    ingest.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl, .xlsx, .pdf or .docx")
     ingest.add_argument("--json", action="store_true", help="print the report as JSON")
+    ingest.add_argument(
+        "--source-profile",
+        default=None,
+        help="source mapping profile id or YAML/JSON path; 'auto' infers one, omitted uses the "
+        "legacy adapter for the original five formats",
+    )
     ingest.add_argument("--max-conversations", type=int, default=Limits().max_conversations)
+
+    inspect = commands.add_parser(
+        "inspect",
+        help="detect a file's format, extract it and preview the suggested mapping",
+    )
+    inspect.add_argument("file", type=Path, help="any accepted input file")
+    inspect.add_argument("--json", action="store_true", help="print the inspection as JSON")
+    inspect.add_argument(
+        "--suggest",
+        action="store_true",
+        help="ask the configured model for a profile (uses a masked sample; requires model config)",
+    )
+    inspect.add_argument(
+        "--source-profile",
+        default=None,
+        help="apply this source profile instead of the suggestion",
+    )
+    inspect.add_argument("--max-conversations", type=int, default=Limits().max_conversations)
 
     route_parser = commands.add_parser("route", help="show what a source can support under a profile")
     route_parser.add_argument("file", type=Path, help=".txt, .csv, .json, .jsonl or .xlsx")
@@ -94,6 +133,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate_parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     evaluate_parser.add_argument("--out", type=Path, help="write the full report to this JSON file")
     evaluate_parser.add_argument("--max-conversations", type=int, default=Limits().max_conversations)
+    evaluate_parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=DEFAULT_WORKERS,
+        help=f"conversations judged at once (default {DEFAULT_WORKERS}); 1 is strictly serial",
+    )
 
     calibrate_parser = commands.add_parser(
         "calibrate", help="compare judge scores with a human-labelled set"
@@ -171,30 +216,46 @@ def _report(result: ImportResult) -> dict[str, object]:
         "rejected": [{"line": item.source_line, "reason": item.reason} for item in result.rejected],
         "invalid_ratio": round(result.invalid_ratio, 4),
         "blocked": result.blocked,
+        "profile_id": result.profile_id,
+        "mapping_version": result.mapping_version,
+        "source_format": result.source_format,
+        "warnings": list(result.warnings),
     }
 
 
-def _ingest(path: Path, limits: Limits) -> ImportResult:
+_TEXT_SUFFIXES = {".txt", ".csv", ".tsv", ".json", ".jsonl", ".md", ".log"}
+_AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".mp4"}
+_INGEST_SUFFIXES = set(_PARSERS) | set(_BINARY_PARSERS) | {".pdf", ".docx", ".tsv"} | _AUDIO_SUFFIXES
+
+
+def _ingest(path: Path, limits: Limits, source_profile: str | None = None) -> ImportResult:
     if not path.is_file():
         raise IngestError(f"file not found: {path}")
     suffix = path.suffix.lower()
-    if suffix in _BINARY_PARSERS:
-        return _BINARY_PARSERS[suffix](path, source_ref=path.name, limits=limits)
-    parse = _PARSERS.get(suffix)
-    if parse is None:
+    if suffix not in _INGEST_SUFFIXES:
         raise IngestError(
             f"unsupported file type {path.suffix or '(none)'!r}; accepted: {_ACCEPTED}"
         )
-    if path.stat().st_size > limits.max_file_bytes:
+    if suffix not in _AUDIO_SUFFIXES and path.stat().st_size > limits.max_file_bytes:
         raise IngestError(f"file exceeds the {limits.max_file_bytes // (1024 * 1024)} MB limit")
-    return parse(path.read_text(encoding="utf-8-sig"), source_ref=path.name, limits=limits)
+
+    data = path.read_bytes()
+    text = data.decode("utf-8-sig") if suffix in _TEXT_SUFFIXES else None
+    return parse_document(
+        name=path.name,
+        text=text,
+        data=data,
+        profile=source_profile,
+        limits=limits,
+        auto=source_profile is None,
+    )
 
 
 def _cmd_ingest(args: argparse.Namespace) -> int:
     limits = Limits(max_conversations=args.max_conversations)
     try:
-        result = _ingest(args.file, limits)
-    except IngestError as exc:
+        result = _ingest(args.file, limits, args.source_profile)
+    except (IngestError, ConfigurationError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -202,6 +263,10 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         print(json.dumps(_report(result), indent=2))
         return 0
 
+    if result.profile_id is not None:
+        print(f"mapped with {result.profile_id}@{result.mapping_version} ({result.source_format})")
+    for warning in result.warnings:
+        print(f"warning: {warning}")
     print(f"{result.conversation_count} conversations, {result.turn_count} turns")
     if result.rejected:
         print(f"{len(result.rejected)} rejected ({result.invalid_ratio:.0%} invalid)")
@@ -371,8 +436,9 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
             rubrics=rubrics,
             judge_name=args.judge,
             provider=provider,
+            workers=args.concurrency,
         )
-    except (ConfigurationError, JudgeError) as exc:
+    except (ConfigurationError, JudgeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -521,6 +587,82 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     return _calibration_exit(report)
 
 
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    limits = Limits(max_conversations=args.max_conversations)
+    path = args.file
+    if not path.is_file():
+        print(f"error: file not found: {path}", file=sys.stderr)
+        return 2
+    data = path.read_bytes()
+    suffix = path.suffix.lower()
+    text = (
+        data.decode("utf-8-sig")
+        if suffix in {".txt", ".csv", ".tsv", ".json", ".jsonl", ".md", ".log"}
+        else None
+    )
+    imported: ImportResult | None
+    try:
+        if args.source_profile is not None:
+            imported = parse_with_profile(
+                name=path.name,
+                profile=args.source_profile,
+                text=text,
+                data=data,
+                limits=limits,
+            )
+            inspection = None
+        else:
+            provider = provider_from_env() if args.suggest else None
+            inspection = inspect_document(
+                name=path.name,
+                text=text,
+                data=data,
+                provider=provider,
+                use_model=args.suggest,
+                limits=limits,
+            )
+            imported = inspection.imported
+    except (IngestError, ConfigurationError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        if inspection is not None:
+            print(json.dumps(inspection.to_dict(), indent=2))
+        elif imported is not None:
+            print(json.dumps(_report(imported), indent=2))
+        return 0 if imported is not None else 2
+
+    if inspection is not None:
+        detected = inspection.detected
+        print(f"{path.name}: {detected.format} ({detected.confidence}) - {detected.reason}")
+        print("extracted: " + json.dumps(inspection.document.to_summary()))
+        for warning in inspection.warnings:
+            print(f"warning: {warning}")
+        if inspection.suggestion is not None:
+            suggestion = inspection.suggestion
+            print(
+                f"suggested profile: {suggestion.profile.id} "
+                f"({suggestion.source}, confidence {suggestion.confidence:.2f})"
+            )
+            for item in suggestion.evidence:
+                print(f"  - {item}")
+            print(json.dumps(suggestion.profile.to_dict(), indent=2))
+
+    if imported is None:
+        print("no conversations were mapped; supply --source-profile or fix the file")
+        return 2
+    print(
+        f"mapped: {imported.conversation_count} conversations, {imported.turn_count} turns, "
+        f"{len(imported.rejected)} rejected"
+    )
+    for conversation in imported.conversations[:2]:
+        print(f"  {conversation.conversation_id}")
+        for turn in conversation.turns[:6]:
+            print(f"    {turn.index} {turn.role.value}: {turn.text[:120]}")
+    return 0
+
+
 def _cmd_fixtures(args: argparse.Namespace) -> int:
     try:
         generated = write_scenario(args.run, args.out, seed=args.seed)
@@ -540,6 +682,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "ingest":
         return _cmd_ingest(args)
+    if args.command == "inspect":
+        return _cmd_inspect(args)
     if args.command == "route":
         return _cmd_route(args)
     if args.command == "evaluate":
@@ -555,3 +699,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 if __name__ == "__main__":  # pragma: no cover
     raise SystemExit(main())
+

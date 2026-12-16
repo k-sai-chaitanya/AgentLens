@@ -1,8 +1,11 @@
 """Writing an evaluation report into the ledger, and reading it back.
 
 ADR 0003 decides the rules here: a run is identified by `run_key`, a stored run is never edited, and
-an identical input returns the stored row instead of a second one. A correction is a new run that
-names the run it supersedes; the old row keeps its report so a diff is possible months later.
+identical input *and* an identical judgement return the stored row instead of a second one. The key
+carries a digest of the findings, so two model runs that disagree are two records — a model judge is
+not deterministic, and dropping the second judgement would lose evidence silently. A correction is a
+new run that names the run it supersedes; the old row keeps its report so a diff is possible months
+later.
 
 The stored document is the exact `EvaluationReport.to_dict()` the CLI writes, and the normalised
 tables around it are a projection of the same document: `run_conversations` keeps the roster and the

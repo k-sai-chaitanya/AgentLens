@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -37,8 +38,16 @@ from agentlens.api.persistence import DEFAULT_HYDRATE_LIMIT, ENV_HYDRATE_LIMIT, 
 from agentlens.api.platform import conversations as platform_conversations
 from agentlens.api.platform import get_agent as platform_agent
 from agentlens.api.platform import list_agents as list_platform_agents
-from agentlens.api.runs import SAMPLE, evaluate_conversations
+from agentlens.api.runs import DEFAULT_WORKERS, SAMPLE, evaluate_conversations
 from agentlens.api.runs import profiles as _profiles
+from agentlens.api.uploads import (
+    BINARY_SUFFIXES,
+    UPLOAD_SUFFIXES,
+    UploadedSource,
+)
+from agentlens.api.uploads import clear as clear_uploads
+from agentlens.api.uploads import get as _upload
+from agentlens.api.uploads import store as _store_upload
 from agentlens.api.v1 import router as v1_router
 from agentlens.domain.config import ConfigurationError, load_catalogue
 from agentlens.domain.conversation import Conversation, Role
@@ -47,13 +56,11 @@ from agentlens.ingest import (
     IngestError,
     Limits,
     parse_csv,
-    parse_json,
-    parse_jsonl,
     parse_text,
-    parse_xlsx,
 )
 from agentlens.ingest.mask import MaskedConversation, mask
-from agentlens.judges.base import ModelProvider, ProviderUsage
+from agentlens.ingest.parse import inspect_document, parse_with_profile
+from agentlens.judges.base import ModelProvider, ProviderError, ProviderUsage
 from agentlens.judges.provider_openai import ModelSettings, provider_from_env
 from agentlens.pipeline.diff import diff_reports
 from agentlens.store import LedgerError, ReviewItem
@@ -62,10 +69,6 @@ LOGGER = logging.getLogger("agentlens.api")
 ROOT = Path(__file__).resolve().parents[4]
 STATIC = ROOT / "console" / "prototype"
 MAX_CONVERSATIONS = 500
-UPLOAD_SUFFIXES = {".txt", ".csv", ".json", ".jsonl", ".xlsx"}
-
-#: Binary sources arrive as base64 because the console posts JSON, not multipart.
-BINARY_SUFFIXES = {".xlsx"}
 
 
 class EvaluationRequest(BaseModel):
@@ -78,6 +81,7 @@ class EvaluationRequest(BaseModel):
     platform_from: date | None = None
     platform_to: date | None = None
     max_conversations: int = Field(default=4, ge=1, le=MAX_CONVERSATIONS)
+    concurrency: int = Field(default=DEFAULT_WORKERS, ge=1, le=16)
 
 
 class InspectRequest(BaseModel):
@@ -88,6 +92,16 @@ class UploadRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     text: str = Field(default="", max_length=10_000_000)
     data_base64: str | None = Field(default=None, max_length=20_000_000)
+    profile: str | None = Field(default=None, max_length=200)
+    auto: bool = True
+
+
+class InspectFileRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(default="", max_length=10_000_000)
+    data_base64: str | None = Field(default=None, max_length=20_000_000)
+    profile: str | None = Field(default=None, max_length=200)
+    use_model: bool = False
 
 
 class PlatformPreviewRequest(BaseModel):
@@ -156,44 +170,6 @@ class Run:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class UploadedSource:
-    """A parsed upload held for the life of the process, so Validate and Start reuse one parse."""
-
-    id: str
-    name: str
-    suffix: str
-    size: int
-    conversations: tuple[Conversation, ...]
-    excluded: int
-    blocked: bool
-    created_at: str
-
-    def summary(self) -> dict[str, Any]:
-        turns = sum(len(conversation.turns) for conversation in self.conversations)
-        return {
-            "id": self.id,
-            "name": self.name,
-            "format": self.suffix.lstrip("."),
-            "size": self.size,
-            "conversations": len(self.conversations),
-            "turns": turns,
-            "excluded": self.excluded,
-            "invalid_pct": round(
-                self.excluded / (len(self.conversations) + self.excluded) * 100, 1
-            )
-            if self.conversations or self.excluded
-            else 0.0,
-            "blocked": self.blocked,
-            "tool_traces": sum(
-                1
-                for conversation in self.conversations
-                if any(turn.role is Role.TOOL for turn in conversation.turns)
-            ),
-            "created_at": self.created_at,
-        }
-
-
 class RunStore:
     """An in-memory run list. Prototype only: no persistence, no multi-process support."""
 
@@ -253,52 +229,6 @@ class CountingProvider:
 STORE = RunStore()
 REVIEWED: set[str] = set()
 REVIEW_LOCK = threading.Lock()
-UPLOADS: dict[str, UploadedSource] = {}
-UPLOAD_LOCK = threading.Lock()
-
-
-
-def _parse_document(name: str, text: str, data: bytes | None = None) -> ImportResult:
-    suffix = Path(name).suffix.lower()
-    if suffix in BINARY_SUFFIXES:
-        if data is None:
-            raise IngestError(f"send {suffix} files as base64 data, not text")
-        return parse_xlsx(data, source_ref=name)
-    if suffix == ".txt":
-        return parse_text(text, source_ref=name)
-    if suffix == ".csv":
-        return parse_csv(text, source_ref=name)
-    if suffix == ".json":
-        return parse_json(text, source_ref=name)
-    if suffix == ".jsonl":
-        return parse_jsonl(text, source_ref=name)
-    raise IngestError(
-        f"{suffix or 'this file type'} is not accepted; upload TXT, CSV, JSON, JSONL or XLSX"
-    )
-
-
-def _store_upload(name: str, text: str, data: bytes | None = None) -> UploadedSource:
-    imported = _parse_document(name, text, data)
-    entry = UploadedSource(
-        id="up-" + uuid.uuid4().hex[:10],
-        name=Path(name).name,
-        suffix=Path(name).suffix.lower(),
-        size=len(data) if data is not None else len(text.encode("utf-8")),
-        conversations=imported.conversations,
-        excluded=len(imported.rejected),
-        blocked=imported.blocked,
-        created_at=datetime.now(UTC).isoformat(timespec="seconds"),
-    )
-    with UPLOAD_LOCK:
-        UPLOADS[entry.id] = entry
-    return entry
-
-
-def _upload(upload_id: str | None) -> UploadedSource | None:
-    if not upload_id:
-        return None
-    with UPLOAD_LOCK:
-        return UPLOADS.get(upload_id)
 
 
 def _import_stats(imported: ImportResult) -> dict[str, Any]:
@@ -408,6 +338,7 @@ def _execute(run_id: str, request: EvaluationRequest, provider: ModelProvider | 
             judge_name=request.judge,
             provider=usable,
             on_routing=lambda expected: STORE.update(run_id, expected_calls=expected),
+            workers=request.concurrency,
         )
         payload = report.to_dict()
         STORE.update(run_id, status="done", report=payload)
@@ -763,14 +694,51 @@ def config() -> dict[str, Any]:
         settings = ModelSettings.from_env()
     except ConfigurationError as exc:
         return {"configured": False, "error": str(exc)}
+    api = (
+        "responses"
+        if "/openai/responses" in settings.base_url
+        or (os.environ.get("AGENTLENS_MODEL_API") or "chat").strip().lower() == "responses"
+        else "chat"
+    )
     return {
         "configured": True,
         "kind": settings.kind,
+        "api": api,
         "deployment": settings.deployment,
         "token_param": settings.token_param,
         "max_tokens": settings.max_tokens,
         "json_mode": settings.json_mode,
         "trust_env": settings.trust_env,
+    }
+
+
+@app.post("/api/model/test")
+def test_model() -> dict[str, Any]:
+    """Make one tiny call so 'configured' can be distinguished from 'reachable'.
+
+    This is deliberately a POST: it spends a model call and must never run on a page load.
+    """
+    try:
+        provider = provider_from_env()
+    except ConfigurationError as exc:
+        return {"ok": False, "error": str(exc)}
+    started = time.perf_counter()
+    try:
+        sample = provider.complete(
+            system="You are a connectivity probe. Reply with JSON only.",
+            prompt='Return {"ok": true, "probe": "agentlens"}',
+        )
+    except ProviderError as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "latency_ms": round((time.perf_counter() - started) * 1000),
+        }
+    return {
+        "ok": True,
+        "latency_ms": round((time.perf_counter() - started) * 1000),
+        "sample": sample[:200],
+        "usage": provider.usage().to_dict(),
     }
 
 
@@ -880,10 +848,59 @@ def create_upload(request: UploadRequest) -> dict[str, Any]:
         except (binascii.Error, ValueError) as exc:
             raise HTTPException(status_code=400, detail="the uploaded file is not valid base64") from exc
     try:
-        entry = _store_upload(request.name, request.text, data)
-    except IngestError as exc:
+        entry = _store_upload(request.name, request.text, data, request.profile, request.auto)
+    except (IngestError, ConfigurationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return entry.summary()
+
+
+@app.post("/api/inspect/file")
+def inspect_file(request: InspectFileRequest) -> dict[str, Any]:
+    """Detect, extract and preview a file: the 'understand this input' step before a run."""
+    suffix = Path(request.name).suffix.lower()
+    if suffix not in UPLOAD_SUFFIXES:
+        raise HTTPException(
+            status_code=415,
+            detail=(
+                f"{suffix or 'this file type'} files are not accepted. "
+                "Upload TXT, CSV, JSON, JSONL, XLSX, PDF, DOCX or audio."
+            ),
+        )
+    data: bytes | None = None
+    if request.data_base64:
+        try:
+            data = base64.b64decode(request.data_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="the uploaded file is not valid base64") from exc
+    if suffix in BINARY_SUFFIXES and data is None:
+        raise HTTPException(status_code=400, detail=f"send {suffix} files as base64 data, not text")
+
+    try:
+        if request.profile is not None:
+            imported = parse_with_profile(
+                name=request.name,
+                profile=request.profile,
+                text=request.text,
+                data=data,
+            )
+            return {
+                **_import_stats(imported),
+                "detected": {"format": imported.source_format},
+                "profile_id": imported.profile_id,
+                "mapping_version": imported.mapping_version,
+                "warnings": list(imported.warnings),
+            }
+        provider = provider_from_env() if request.use_model else None
+        inspection = inspect_document(
+            name=request.name,
+            text=request.text,
+            data=data,
+            provider=provider,
+            use_model=request.use_model,
+        )
+    except (IngestError, ConfigurationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return inspection.to_dict()
 
 
 @app.post("/api/uploads/sample", status_code=201)
@@ -1060,6 +1077,6 @@ def reset() -> dict[str, bool]:
     STORE.reset()
     with REVIEW_LOCK:
         REVIEWED.clear()
-    with UPLOAD_LOCK:
-        UPLOADS.clear()
+    clear_uploads()
     return {"reset": True}
+

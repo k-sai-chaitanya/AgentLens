@@ -31,3 +31,8 @@ reports/
 .vscode/
 .idea/
 .cora-cli/
+
+# Customer data, kept out of the repository on purpose. These are real transcripts and a vendor
+# checklist; copy them to a machine by hand if a demo needs them, never through git.
+docs/Test_data_samples/
+docs/Maruti_checklists/

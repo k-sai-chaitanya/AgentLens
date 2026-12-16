@@ -92,3 +92,53 @@ def test_invalid_inputs_are_rejected() -> None:
         decide(overall=80, coverage_pct=101, critical_failures=0, sample_size=10)
     with pytest.raises(ValueError, match="negative"):
         decide(overall=80, coverage_pct=90, critical_failures=-1, sample_size=10)
+
+
+def test_failed_judge_calls_inside_tolerance_do_not_change_the_verdict() -> None:
+    result = decide(
+        overall=80,
+        coverage_pct=90,
+        critical_failures=0,
+        sample_size=100,
+        judge_failures=3,
+        judge_calls=60,
+        max_judge_failure_pct=5,
+    )
+
+    assert result.verdict is Verdict.PASS
+    assert [reason.code for reason in result.reasons if not reason.ok] == []
+    assert "3 of 60 judge calls failed" in next(r.text for r in result.reasons if r.code == "judge")
+
+
+def test_failed_judge_calls_beyond_tolerance_make_the_run_inconclusive() -> None:
+    result = decide(
+        overall=92,
+        coverage_pct=90,
+        critical_failures=0,
+        sample_size=100,
+        judge_failures=23,
+        judge_calls=60,
+        max_judge_failure_pct=5,
+    )
+
+    assert result.verdict is Verdict.INCONCLUSIVE
+    assert result.passed is False
+    assert [reason.code for reason in result.reasons if not reason.ok] == ["judge"]
+
+
+def test_a_clean_run_carries_no_judge_reason() -> None:
+    result = decide(overall=80, coverage_pct=90, critical_failures=0, sample_size=100, judge_calls=60)
+
+    assert [reason.code for reason in result.reasons] == ["overall", "critical", "coverage", "sample"]
+
+
+def test_more_failures_than_calls_is_refused() -> None:
+    with pytest.raises(ValueError, match="cannot exceed"):
+        decide(
+            overall=80,
+            coverage_pct=90,
+            critical_failures=0,
+            sample_size=10,
+            judge_failures=5,
+            judge_calls=4,
+        )

@@ -64,6 +64,9 @@ def decide(
     threshold: float = PASS_THRESHOLD,
     min_coverage: int = MIN_COVERAGE,
     min_sample: int = MIN_SAMPLE,
+    judge_failures: int = 0,
+    judge_calls: int = 0,
+    max_judge_failure_pct: float = 0.0,
 ) -> VerdictResult:
     """Decide a run's verdict from its scores and gates.
 
@@ -75,6 +78,11 @@ def decide(
         threshold: pass mark for the overall score.
         min_coverage: below this the verdict is INCONCLUSIVE.
         min_sample: below this the verdict is INCONCLUSIVE.
+        judge_failures: judge calls that ended in a provider or schema failure, after retries.
+        judge_calls: judge calls attempted in the run.
+        max_judge_failure_pct: the share of failed calls a run may carry and still be decisive.
+            Above it the verdict is INCONCLUSIVE: a judge that could not score part of the sample
+            cannot support a release decision, and coverage counts dimensions, not failed calls.
 
     Raises:
         ValueError: for negative counts or coverage outside 0-100.
@@ -83,13 +91,19 @@ def decide(
         raise ValueError(f"coverage_pct must be 0-100, got {coverage_pct}")
     if critical_failures < 0 or sample_size < 0:
         raise ValueError("critical_failures and sample_size cannot be negative")
+    if judge_failures < 0 or judge_calls < 0:
+        raise ValueError("judge_failures and judge_calls cannot be negative")
+    if judge_failures > judge_calls:
+        raise ValueError("judge_failures cannot exceed judge_calls")
 
     overall_ok = overall >= threshold
     coverage_ok = coverage_pct >= min_coverage
     sample_ok = sample_size >= min_sample
     critical_ok = critical_failures == 0
+    failure_share = (judge_failures / judge_calls * 100) if judge_calls else 0.0
+    judge_ok = judge_failures == 0 or failure_share <= max_judge_failure_pct
 
-    reasons = (
+    reasons: tuple[Reason, ...] = (
         Reason(
             "overall",
             overall_ok,
@@ -114,8 +128,18 @@ def decide(
             f"Sample {sample_size} {'≥' if sample_ok else '<'} {min_sample} conversations",
         ),
     )
+    if judge_failures:
+        reasons += (
+            Reason(
+                "judge",
+                judge_ok,
+                f"{judge_failures} of {judge_calls} judge calls failed "
+                f"({round_half_up(failure_share)}%) "
+                f"{'≤' if judge_ok else '>'} {_threshold_text(max_judge_failure_pct)}% tolerance",
+            ),
+        )
 
-    if not coverage_ok or not sample_ok:
+    if not coverage_ok or not sample_ok or not judge_ok:
         verdict = Verdict.INCONCLUSIVE
     elif not critical_ok or not overall_ok:
         verdict = Verdict.FAIL

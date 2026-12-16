@@ -1,8 +1,12 @@
-"""The `/v1` read surface: the ledger, for anything that is not the prototype console.
+"""The `/v1` surface for anything that is not the prototype console.
 
-Every route here is read-only and scoped to the configured organization, so a caller cannot see
-another tenant's runs by guessing a key. Without a database the routes answer `503` with the reason
+The ledger routes here are read-only and scoped to the configured organization, so a caller cannot
+see another tenant's runs by guessing a key. Without a database they answer `503` with the reason
 — a missing ledger must not look like an empty one.
+
+Two routes are not ledger reads: `POST /uploads` and `POST /uploads/sample` parse a file into the
+process-scoped upload store that the console already uses, so a caller can upload and then evaluate
+in two calls. The upload itself is never stored; the run it produces is.
 
 `/v1/health` always answers 200 and states the database verdict in the body. It is a report, not a
 readiness gate: a gate belongs with authentication, so that a failure cannot be mistaken for an
@@ -11,6 +15,8 @@ outage on a machine that simply has no database configured.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import threading
 import uuid
@@ -18,11 +24,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from agentlens import __version__
-from agentlens.api import persistence
+from agentlens.api import persistence, uploads
+from agentlens.api.auth import require_bearer
 from agentlens.api.persistence import Persister, StoredRun, StoredRunSummary
 from agentlens.api.runs import SAMPLE, evaluate_conversations
 from agentlens.api.runs import profiles as load_profiles
@@ -37,19 +44,35 @@ from agentlens.store import LedgerError
 from agentlens.store.session import probe
 from agentlens.store.settings import DatabaseSettings
 
+#: `/v1/health` answers without a token; everything a caller could act on hangs off `guarded`, so a
+#: new route is protected by default rather than by remembering to add a dependency.
 router = APIRouter(prefix="/v1")
+guarded = APIRouter(dependencies=[Depends(require_bearer)])
+router.include_router(guarded)
+
 LOGGER = logging.getLogger("agentlens.api.v1")
 MAX_JOBS = 200
 
 
 class EvaluationRequest(BaseModel):
-    """A run over pasted text or the packaged sample. File uploads arrive with multipart."""
+    """A run over pasted text, the packaged sample, or an upload already parsed by `/v1/uploads`."""
 
     profile: str = "support"
     judge: Literal["fake", "llm"] = "fake"
-    source: Literal["paste", "sample"] = "paste"
+    source: Literal["paste", "sample", "upload"] = "paste"
     text: str | None = Field(default=None, max_length=10_000_000)
+    upload_id: str | None = Field(default=None, max_length=80)
     max_conversations: int = Field(default=4, ge=1, le=500)
+
+
+class UploadRequest(BaseModel):
+    """A file posted as JSON. Binary sources arrive base64 because the body is not multipart."""
+
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(default="", max_length=10_000_000)
+    data_base64: str | None = Field(default=None, max_length=20_000_000)
+    profile: str | None = Field(default=None, max_length=200)
+    auto: bool = True
 
 
 @dataclass
@@ -113,7 +136,7 @@ def health() -> dict[str, Any]:
     }
 
 
-@router.get("/profiles")
+@guarded.get("/profiles")
 def profiles() -> list[dict[str, Any]]:
     """The profiles a run may name, with the dimensions they cover."""
     catalogue = load_catalogue()
@@ -137,7 +160,7 @@ def profiles() -> list[dict[str, Any]]:
     return result
 
 
-@router.get("/metrics")
+@guarded.get("/metrics")
 def metrics() -> list[dict[str, Any]]:
     catalogue = load_catalogue()
     return [
@@ -155,7 +178,42 @@ def metrics() -> list[dict[str, Any]]:
     ]
 
 
-@router.post("/evaluations", status_code=202)
+@guarded.post("/uploads", status_code=201)
+def create_upload(request: UploadRequest) -> dict[str, Any]:
+    """Parse a file and keep it for the life of the process so a queued run can name it.
+
+    Nothing is written to the ledger here; `POST /v1/evaluations` with `source: "upload"` records
+    the run. A suffix outside the accepted set is refused with `422`, like every other bad input on
+    this surface.
+    """
+    data = None
+    if request.data_base64:
+        try:
+            data = base64.b64decode(request.data_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail="the uploaded file is not valid base64"
+            ) from exc
+    try:
+        entry = uploads.store(request.name, request.text, data, request.profile, request.auto)
+    except (IngestError, ConfigurationError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return entry.summary()
+
+
+@guarded.post("/uploads/sample", status_code=201)
+def create_sample_upload() -> dict[str, Any]:
+    """Load the golden sample through the same path a caller's own file takes."""
+    if not SAMPLE.is_file():
+        raise HTTPException(status_code=500, detail=f"sample dataset not found: {SAMPLE}")
+    try:
+        entry = uploads.store(SAMPLE.name, SAMPLE.read_text(encoding="utf-8"))
+    except IngestError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return entry.summary()
+
+
+@guarded.post("/evaluations", status_code=202)
 def create_evaluation(
     request: EvaluationRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -199,7 +257,7 @@ def create_evaluation(
     return job.as_dict()
 
 
-@router.get("/jobs/{job_id}")
+@guarded.get("/jobs/{job_id}")
 def job(job_id: str) -> dict[str, Any]:
     with JOB_LOCK:
         found = JOBS.get(job_id)
@@ -209,23 +267,39 @@ def job(job_id: str) -> dict[str, Any]:
 
 
 def _conversations(request: EvaluationRequest) -> list[Conversation]:
-    try:
-        if request.source == "sample":
-            if not SAMPLE.is_file():
-                raise HTTPException(status_code=500, detail=f"sample dataset not found: {SAMPLE}")
-            imported = parse_csv(SAMPLE.read_text(encoding="utf-8"), source_ref=SAMPLE.name)
-        else:
-            if not (request.text or "").strip():
-                raise HTTPException(status_code=422, detail="paste a conversation before evaluating")
-            imported = parse_text(request.text or "", source_ref="paste")
-    except IngestError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    """Resolve the request's source into conversations, refusing a source that cannot produce one."""
+    if request.source == "upload":
+        entry = uploads.get(request.upload_id)
+        if entry is None:
+            raise HTTPException(
+                status_code=422, detail="unknown upload_id; upload the file at /v1/uploads first"
+            )
+        source_conversations = entry.conversations
+        blocked = entry.blocked
+    else:
+        try:
+            if request.source == "sample":
+                if not SAMPLE.is_file():
+                    raise HTTPException(
+                        status_code=500, detail=f"sample dataset not found: {SAMPLE}"
+                    )
+                imported = parse_csv(SAMPLE.read_text(encoding="utf-8"), source_ref=SAMPLE.name)
+            else:
+                if not (request.text or "").strip():
+                    raise HTTPException(
+                        status_code=422, detail="paste a conversation before evaluating"
+                    )
+                imported = parse_text(request.text or "", source_ref="paste")
+        except IngestError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        source_conversations = imported.conversations
+        blocked = imported.blocked
 
-    if imported.blocked:
+    if blocked:
         raise HTTPException(
             status_code=422, detail="import blocked: more than 20% of records are invalid"
         )
-    conversations = list(imported.conversations[: request.max_conversations])
+    conversations = list(source_conversations[: request.max_conversations])
     if not conversations:
         raise HTTPException(status_code=422, detail="no valid conversations in the source")
     return conversations
@@ -279,7 +353,7 @@ def _trim_jobs() -> None:
             return
 
 
-@router.get("/evaluations/{before_key}/diff/{after_key}")
+@guarded.get("/evaluations/{before_key}/diff/{after_key}")
 def evaluation_diff(before_key: str, after_key: str) -> dict[str, Any]:
     """What changed between two stored runs. Refused when a score would not mean the same thing."""
     persister = _ledger()
@@ -296,7 +370,7 @@ def evaluation_diff(before_key: str, after_key: str) -> dict[str, Any]:
     return payload
 
 
-@router.get("/summary")
+@guarded.get("/summary")
 def summary() -> dict[str, Any]:
     """What the overview page needs: how much is stored and what the newest run was."""
     persister = _ledger()
@@ -308,26 +382,26 @@ def summary() -> dict[str, Any]:
     }
 
 
-@router.get("/evaluations")
+@guarded.get("/evaluations")
 def evaluations(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     persister = _ledger()
     runs = persister.list_runs(limit)
     return {"count": persister.count(), "runs": [_summary(run) for run in runs]}
 
 
-@router.get("/evaluations/{run_key}")
+@guarded.get("/evaluations/{run_key}")
 def evaluation(run_key: str) -> dict[str, Any]:
     record = _summary_of(run_key)
     return _summary(record)
 
 
-@router.get("/evaluations/{run_key}/report")
+@guarded.get("/evaluations/{run_key}/report")
 def evaluation_report(run_key: str) -> dict[str, Any]:
     """The exact document the CLI would have written for the same input."""
     return _full(run_key).report
 
 
-@router.get("/evaluations/{run_key}/conversations")
+@guarded.get("/evaluations/{run_key}/conversations")
 def conversations(run_key: str) -> dict[str, Any]:
     record = _full(run_key)
     entries = _entries(record.report)
@@ -344,7 +418,7 @@ def conversations(run_key: str) -> dict[str, Any]:
     return {"run_key": run_key, "conversations": roster}
 
 
-@router.get("/evaluations/{run_key}/conversations/{conversation_id:path}")
+@guarded.get("/evaluations/{run_key}/conversations/{conversation_id:path}")
 def conversation(run_key: str, conversation_id: str) -> dict[str, Any]:
     """One transcript, masked for display, with the findings and the rejected claims about it."""
     record = _full(run_key)
@@ -385,7 +459,7 @@ class ReviewLabel(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-@router.get("/reviews")
+@guarded.get("/reviews")
 def reviews(
     include_decided: bool = False,
     limit: int = Query(default=50, ge=1, le=500),
@@ -414,7 +488,7 @@ def reviews(
     ]
 
 
-@router.post("/reviews/{review_id}/label")
+@guarded.post("/reviews/{review_id}/label")
 def label_review_route(review_id: str, body: ReviewLabel) -> dict[str, Any]:
     """Record ground truth. A review that already carries a decision is refused with 409."""
     persister = _ledger()
@@ -441,7 +515,7 @@ def label_review_route(review_id: str, body: ReviewLabel) -> dict[str, Any]:
     }
 
 
-@router.post("/reviews/{review_id}/skip")
+@guarded.post("/reviews/{review_id}/skip")
 def skip_review_route(review_id: str) -> dict[str, Any]:
     """Decide not to label this finding. Recorded as a decision, not as a deletion."""
     persister = _ledger()

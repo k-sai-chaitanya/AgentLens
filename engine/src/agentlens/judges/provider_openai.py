@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -42,7 +43,7 @@ from urllib.parse import quote
 import httpx
 
 from agentlens.domain.config import ConfigurationError
-from agentlens.judges.base import ProviderError, ProviderUsage
+from agentlens.judges.base import ModelProvider, ProviderError, ProviderUsage
 
 PROVIDER_NAME = "llm"
 DEFAULT_API_VERSION = "2024-10-21"
@@ -158,7 +159,11 @@ class ModelSettings:
 
 
 class OpenAICompatibleProvider:
-    """A chat-completions provider with a recorded, retried, fail-closed call path."""
+    """A chat-completions provider with a recorded, retried, fail-closed call path.
+
+    One provider is shared by every worker of a concurrent evaluation, so the usage counters and
+    the call log are guarded by a lock: `usage()` is read after the run and must see every call.
+    """
 
     name = PROVIDER_NAME
 
@@ -171,6 +176,7 @@ class OpenAICompatibleProvider:
         self._settings = settings
         self._transport = transport
         self._model = settings.deployment
+        self._lock = threading.Lock()
         self._calls = 0
         self._attempts = 0
         self._failures = 0
@@ -179,36 +185,47 @@ class OpenAICompatibleProvider:
         self._latency_ms = 0
 
     def usage(self) -> ProviderUsage:
+        with self._lock:
+            model = self._model
+            calls = self._calls
+            attempts = self._attempts
+            failures = self._failures
+            prompt_tokens = self._prompt_tokens
+            completion_tokens = self._completion_tokens
+            latency_ms = self._latency_ms
+
         cost: float | None = None
         if (
             self._settings.input_price_per_mtok is not None
             and self._settings.output_price_per_mtok is not None
         ):
             cost = (
-                self._prompt_tokens / 1_000_000 * self._settings.input_price_per_mtok
-                + self._completion_tokens / 1_000_000 * self._settings.output_price_per_mtok
+                prompt_tokens / 1_000_000 * self._settings.input_price_per_mtok
+                + completion_tokens / 1_000_000 * self._settings.output_price_per_mtok
             )
         return ProviderUsage(
             provider=self._settings.kind,
-            model=self._model,
+            model=model,
             deployment=self._settings.deployment,
-            calls=self._calls,
-            attempts=self._attempts,
-            failures=self._failures,
-            prompt_tokens=self._prompt_tokens,
-            completion_tokens=self._completion_tokens,
-            latency_ms=self._latency_ms,
+            calls=calls,
+            attempts=attempts,
+            failures=failures,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
             estimated_cost_usd=cost,
         )
 
     def complete(self, *, system: str, prompt: str) -> str:
         settings = self._settings
         prompt_hash = _prompt_hash(system, prompt)
-        self._calls += 1
+        with self._lock:
+            self._calls += 1
         last_error = "model request failed"
 
         for attempt in range(1, settings.max_retries + 2):
-            self._attempts += 1
+            with self._lock:
+                self._attempts += 1
             started = time.perf_counter()
             try:
                 with httpx.Client(
@@ -223,7 +240,8 @@ class OpenAICompatibleProvider:
                     )
             except httpx.HTTPError as exc:
                 latency = _elapsed_ms(started)
-                self._latency_ms += latency
+                with self._lock:
+                    self._latency_ms += latency
                 last_error = _transport_message(exc, settings.timeout_seconds)
                 self._record(
                     prompt_hash=prompt_hash,
@@ -236,11 +254,13 @@ class OpenAICompatibleProvider:
                 if attempt <= settings.max_retries:
                     time.sleep(_delay(attempt))
                     continue
-                self._failures += 1
+                with self._lock:
+                    self._failures += 1
                 raise ProviderError(last_error) from exc
 
             latency = _elapsed_ms(started)
-            self._latency_ms += latency
+            with self._lock:
+                self._latency_ms += latency
             status = response.status_code
 
             if status in RETRYABLE_STATUS and attempt <= settings.max_retries:
@@ -256,7 +276,8 @@ class OpenAICompatibleProvider:
                 continue
 
             if status >= 400:
-                self._failures += 1
+                with self._lock:
+                    self._failures += 1
                 message = self._status_message(status, response)
                 self._record(
                     prompt_hash=prompt_hash,
@@ -271,7 +292,8 @@ class OpenAICompatibleProvider:
             try:
                 content, model, prompt_tokens, completion_tokens = self._decode(response)
             except ProviderError as exc:
-                self._failures += 1
+                with self._lock:
+                    self._failures += 1
                 self._record(
                     prompt_hash=prompt_hash,
                     attempt=attempt,
@@ -282,9 +304,10 @@ class OpenAICompatibleProvider:
                 )
                 raise
 
-            self._model = model
-            self._prompt_tokens += prompt_tokens
-            self._completion_tokens += completion_tokens
+            with self._lock:
+                self._model = model
+                self._prompt_tokens += prompt_tokens
+                self._completion_tokens += completion_tokens
             self._record(
                 prompt_hash=prompt_hash,
                 attempt=attempt,
@@ -297,7 +320,8 @@ class OpenAICompatibleProvider:
             )
             return content
 
-        self._failures += 1
+        with self._lock:
+            self._failures += 1
         raise ProviderError(last_error)
 
     def _endpoint(self) -> str:
@@ -419,34 +443,53 @@ class OpenAICompatibleProvider:
     ) -> None:
         if self._settings.call_log is None:
             return
-        record = {
-            "at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "provider": self._settings.kind,
-            "model": self._model,
-            "deployment": self._settings.deployment,
-            "prompt_hash": prompt_hash,
-            "attempt": attempt,
-            "status": status,
-            "outcome": outcome,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "latency_ms": latency_ms,
-            "error": error,
-        }
-        try:
-            with self._settings.call_log.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(record, sort_keys=True) + "\n")
-        except OSError as exc:
-            raise ProviderError(f"cannot write the model call log: {exc}") from exc
+        with self._lock:
+            record = {
+                "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "provider": self._settings.kind,
+                "model": self._model,
+                "deployment": self._settings.deployment,
+                "prompt_hash": prompt_hash,
+                "attempt": attempt,
+                "status": status,
+                "outcome": outcome,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "latency_ms": latency_ms,
+                "error": error,
+            }
+            try:
+                with self._settings.call_log.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(record, sort_keys=True) + "\n")
+            except OSError as exc:
+                raise ProviderError(f"cannot write the model call log: {exc}") from exc
 
 
 def provider_from_env(
     *,
     env: Mapping[str, str] | None = None,
     transport: httpx.BaseTransport | None = None,
-) -> OpenAICompatibleProvider:
-    """Build the configured provider. Raises `ConfigurationError` before any model call."""
-    return OpenAICompatibleProvider(ModelSettings.from_env(env), transport=transport)
+) -> ModelProvider:
+    """Build the configured provider. Raises `ConfigurationError` before any model call.
+
+    A base URL naming the Responses API selects `ResponsesProvider`; every other URL keeps the
+    chat-completions provider. This is what lets the private gpt-5.6-sol endpoint work without a
+    code change when the client only has its `/openai/responses` URL.
+    """
+    settings = ModelSettings.from_env(env)
+    values = dict(os.environ if env is None else env)
+    api = (values.get("AGENTLENS_MODEL_API") or "chat").strip().lower()
+    if api not in {"chat", "responses"}:
+        raise ConfigurationError(
+            f"AGENTLENS_MODEL_API must be 'chat' or 'responses', got {api!r}"
+        )
+    if api == "responses" or "/openai/responses" in settings.base_url or settings.base_url.rstrip(
+        "/"
+    ).endswith("/responses"):
+        from agentlens.judges.provider_responses import ResponsesProvider
+
+        return ResponsesProvider(settings, transport=transport)
+    return OpenAICompatibleProvider(settings, transport=transport)
 
 
 def _prompt_hash(system: str, prompt: str) -> str:
@@ -469,7 +512,11 @@ def _transport_message(exc: httpx.HTTPError, timeout_seconds: float) -> str:
     if isinstance(exc, httpx.TimeoutException):
         return f"model request timed out after {timeout_seconds:g}s"
     if isinstance(exc, httpx.ConnectError):
-        return "could not connect to AGENTLENS_MODEL_BASE_URL"
+        # The cause names the real problem: a proxy that cannot resolve the host, DNS, a firewall.
+        # Without it the operator only sees "could not connect" and has to guess.
+        cause = exc.__cause__
+        detail = f": {type(cause).__name__}: {cause}" if cause is not None else f": {exc}"
+        return f"could not connect to AGENTLENS_MODEL_BASE_URL{detail}"
     return f"model transport error: {exc.__class__.__name__}: {exc}"
 
 

@@ -43,6 +43,9 @@ class Turn:
     tool_payload: str | None = None
     latency_ms: int | None = None
     tokens: int | None = None
+    timestamp: str | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
 
     def __post_init__(self) -> None:
         if self.index < 1:

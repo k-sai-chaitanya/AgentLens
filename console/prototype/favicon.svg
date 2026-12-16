@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="AgentLens">
+  <defs>
+    <linearGradient id="amber" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F2CB8A"/>
+      <stop offset="0.7" stop-color="#D9A45C"/>
+      <stop offset="1" stop-color="#B77E3E"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="20" fill="url(#amber)"/>
+  <circle cx="31" cy="31" r="14.5" fill="none" stroke="#0C3335" stroke-width="6"/>
+  <path d="M42.5 42.5 51 51" fill="none" stroke="#0C3335" stroke-width="6.5" stroke-linecap="round"/>
+</svg>

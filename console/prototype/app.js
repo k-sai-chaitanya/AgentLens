@@ -17,7 +17,9 @@ const state = {
   route: { name: 'overview', path: '/' },
   form: null,
   pollRun: null,
+  pollBatch: null,
   pollTimer: null,
+  modelTest: null,
 };
 
 const DIMS = {
@@ -36,6 +38,7 @@ const TITLES = {
   evidence: 'Transcript & evidence',
   review: 'Review queue',
   compare: 'Compare runs',
+  batch: 'Batch results',
   profiles: 'Profiles & metrics',
 };
 
@@ -91,7 +94,7 @@ const elapsed = (iso) => {
 };
 
 const shortId = (id) => String(id ?? '').replace(/^run-/, '');
-const judgeLabel = (judge) => (judge === 'llm' ? 'Live model' : judge === 'fake' ? 'Deterministic' : String(judge ?? '—'));
+const judgeLabel = (judge) => (judge === 'llm' ? 'Live model' : judge === 'fake' ? 'Pipeline check' : String(judge ?? '—'));
 const sourceLabel = (source) => (source === 'sample' ? 'Sample dataset' : source === 'paste' ? 'Pasted text' : source === 'upload' ? 'Uploaded file' : source === 'platform' ? 'Platform pull' : source === 'stored' ? 'Restored from ledger' : String(source ?? '—'));
 
 function agentOf(id) {
@@ -244,6 +247,10 @@ function currentRoute() {
   if (parts[0] === 'evaluate') return { name: 'evaluate', path: '/evaluate' };
   if (parts[0] === 'review') return { name: 'review', path: '/review' };
   if (parts[0] === 'profiles') return { name: 'profiles', path: '/profiles' };
+  if (parts[0] === 'batch' && parts.length === 2) {
+    const ids = parts[1].split(',').filter(Boolean).map(decodeURIComponent);
+    return { name: 'batch', ids, path: `/batch/${parts[1]}` };
+  }
   if (parts[0] === 'compare' && parts.length === 3) {
     return {
       name: 'compare',
@@ -276,6 +283,7 @@ async function render() {
     state.pollTimer = null;
   }
   state.pollRun = null;
+  state.pollBatch = null;
 
   const route = currentRoute();
   state.route = route;
@@ -291,6 +299,7 @@ async function render() {
     else if (route.name === 'evidence') html = await viewEvidence(route);
     else if (route.name === 'review') html = await viewReview();
     else if (route.name === 'compare') html = await viewCompare(route);
+    else if (route.name === 'batch') html = await viewBatch(route);
     else if (route.name === 'profiles') html = viewProfiles();
     else html = await viewOverview();
   } catch (error) {
@@ -306,6 +315,12 @@ async function render() {
     state.pollTimer = setTimeout(() => {
       const now = currentRoute();
       if (now.name === 'run' && now.id === runId) render();
+    }, 1600);
+  } else if (state.pollBatch) {
+    const ids = state.pollBatch.join(',');
+    state.pollTimer = setTimeout(() => {
+      const now = currentRoute();
+      if (now.name === 'batch' && now.ids.join(',') === ids) render();
     }, 1600);
   }
 }
@@ -346,7 +361,7 @@ function renderRail(route) {
     <div class="rail-foot">
       <div class="model-state ${configured ? 'ok' : ''}">
         <span class="dot"></span>
-        <div><b>${configured ? esc(cfg.deployment) : 'Model not configured'}</b><small>${configured ? `${esc(cfg.kind)} · ${esc(cfg.token_param)}` : 'deterministic judge available'}</small></div>
+        <div><b>${configured ? esc(cfg.deployment) : 'Model not configured'}</b><small>${configured ? `${esc(cfg.kind)} · ${esc(cfg.token_param)}` : 'no evaluation without a model'}</small></div>
       </div>
       <p class="rail-note">${ledger ? `PostgreSQL · ${ledger.stored_runs} stored run${ledger.stored_runs === 1 ? '' : 's'}` : 'Prototype · runs live in memory'} · no authentication</p>
     </div>`;
@@ -384,7 +399,7 @@ function emptyRuns() {
   return `<div class="empty">
     <span class="empty-orb" aria-hidden="true"></span>
     <h3>No runs yet</h3>
-    <p>Start with the sample dataset: four support conversations, the Support Resolution profile, and the deterministic judge.</p>
+    <p>Start with the sample dataset: four support conversations, the Support Resolution profile, and the live judge.</p>
     <a class="btn" href="#/evaluate">${icon('play')} Run the sample</a>
   </div>`;
 }
@@ -439,7 +454,7 @@ async function viewOverview() {
         </div>
       </div>
       <div class="head-actions">
-        <span class="pill ${configured ? 'ok' : 'amber'}"><span class="d"></span>${configured ? 'Model connected' : 'Model not configured'}</span>
+        <span class="pill ${configured ? 'ok' : 'amber'}"><span class="d"></span>${configured ? 'Model configured' : 'Model not configured'}</span>
       </div>
     </header>
 
@@ -462,10 +477,10 @@ async function viewOverview() {
       <section class="panel">
         <div class="panel-head"><div><h2>How a run works</h2><p>Passive by construction: the engine only reads what was already said.</p></div></div>
         <ol class="pipeline">
-          <li><span class="n">01</span><div><b>Source</b><span>Paste text, upload TXT / CSV / JSON / JSONL / XLSX, or pull a bounded platform conversation.</span></div></li>
+          <li><span class="n">01</span><div><b>Source</b><span>Paste text, upload TXT / CSV / JSON / JSONL / XLSX / PDF / DOCX, or pull a bounded platform conversation. Audio is detected and refused until an ASR deployment is configured.</span></div></li>
           <li><span class="n">02</span><div><b>Mask</b><span>PII is replaced before any model call; the masked copy is what the judges read.</span></div></li>
           <li><span class="n">03</span><div><b>Route</b><span>Metrics are selected by what the source actually supports. Missing capability is “not assessable”, never guessed.</span></div></li>
-          <li><span class="n">04</span><div><b>Judge</b><span>Deterministic checks run first; LLM judges score the remaining families against the rubric.</span></div></li>
+          <li><span class="n">04</span><div><b>Judge</b><span>Code checks run first; LLM judges score the remaining families against the rubric.</span></div></li>
           <li><span class="n">05</span><div><b>Verify</b><span>Every citation is matched mechanically to a turn. A finding without a verified quote is rejected.</span></div></li>
           <li><span class="n">06</span><div><b>Score</b><span>Code computes dimension scores, overall score, coverage and verdict. The model never writes a number.</span></div></li>
         </ol>
@@ -492,7 +507,7 @@ async function viewOverview() {
             <code>AGENTLENS_MODEL_DEPLOYMENT</code>
             <code>AGENTLENS_MODEL_TOKEN_PARAM=max_completion_tokens</code>
           </div>
-          <p class="note">Until then, the deterministic judge exercises the full pipeline without a model call.</p>
+          <p class="note">Without an endpoint there is no evaluation: the console will not present placeholder scores as results.</p>
         `}
         <h3 class="subhead">Guardrails</h3>
         <ul class="checklist">
@@ -519,7 +534,7 @@ function modeStep() {
   return `<div class="mode-grid">
     <article class="mode-card on">
       <span class="mode-icon">${icon('layers')}</span>
-      <div><h3>Passive — evaluate conversations</h3><p>Paste, upload TXT / CSV / JSON / JSONL / XLSX, or pull Platform logs. No traffic is sent to any agent.</p></div>
+      <div><h3>Passive — evaluate conversations</h3><p>Paste, upload TXT / CSV / JSON / JSONL / XLSX / PDF / DOCX, or pull Platform logs. No traffic is sent to any agent.</p></div>
       <span class="pill ok">Selected</span>
     </article>
     <article class="mode-card off">
@@ -570,29 +585,29 @@ function uploadPanel(form) {
   } else if (uploaded && uploaded.blocked) {
     banner = `<div class="bn bad"><span>✕</span><div><b>${esc(uploaded.name)}</b> · import blocked: ${uploaded.invalid_pct}% of records are invalid (limit 20%). Nothing can be evaluated from this file.</div></div>`;
   } else if (uploaded) {
-    banner = `<div class="bn ok"><span>✓</span><div><b>${esc(uploaded.name)}</b> · ${bytesLabel(uploaded.size)} · ${uploaded.conversations} conversations · ${uploaded.turns} turns${uploaded.excluded ? ` · ${uploaded.excluded} excluded` : ''}${uploaded.tool_traces ? ` · ${uploaded.tool_traces} with tool traces` : ''}</div></div>`;
+    banner = `<div class="bn ok"><span>✓</span><div><b>${esc(uploaded.name)}</b> · ${bytesLabel(uploaded.size)} · ${uploaded.conversations} conversations · ${uploaded.turns} turns${uploaded.excluded ? ` · ${uploaded.excluded} excluded` : ''}${uploaded.tool_traces ? ` · ${uploaded.tool_traces} with tool traces` : ''}${uploaded.profile_id ? ` · mapped with ${uploaded.profile_id}@${uploaded.mapping_version}` : ''}${uploaded.warnings?.length ? ` · ${uploaded.warnings.length} warning(s)` : ''}</div></div>`;
   }
   return `<div class="wiz-grid">
     <div class="source-main">
       <label class="dz" id="dz" for="evFile">
-        <input type="file" id="evFile" accept=".txt,.csv,.json,.jsonl,.xlsx" hidden>
+        <input type="file" id="evFile" accept=".txt,.csv,.tsv,.json,.jsonl,.xlsx,.pdf,.docx,.mp3,.wav,.m4a,.mp4" hidden>
         <span class="dz-icon" aria-hidden="true">↑</span>
         <b>Drop a file here or click to choose</b>
-        <span class="dz-sub">.txt · .csv · .json · .jsonl — max 10 MB — UTF-8 only</span>
+        <span class="dz-sub">TXT · CSV · JSON · JSONL · XLSX · PDF · DOCX — max 10 MB; audio needs an ASR deployment</span>
       </label>
       <div class="wiz-btns">
         <button class="btn ghost sm" type="button" id="useSampleUpload">Use sample file${sample ? ` (${sample.conversations} conversations)` : ''}</button>
         <button class="btn ghost sm" type="button" id="dlTemplate">Download CSV template</button>
-        <button class="btn ghost sm" type="button" id="tryPdf">Try a PDF (rejected)</button>
+
       </div>
       ${banner}
       ${error ? `<div class="bn bad"><span>✕</span><div>${esc(error)}</div></div>` : ''}
     </div>
     <aside class="panel accepted-panel">
       <h3>Accepted &amp; rejected</h3>
-      <p class="detect-note"><span class="up">Accepted:</span> paste, TXT, CSV, JSON, JSONL, XLSX</p>
+      <p class="detect-note"><span class="up">Accepted:</span> paste, TXT, CSV, JSON, JSONL, XLSX, PDF, DOCX; audio is detected and refused with a reason when no ASR is configured</p>
       <p class="detect-note"><span class="up">CSV layouts:</span> canonical columns (conversation_id, role, message) or a transcript export (metadata preamble + Speaker / Content).</p>
-      <p class="detect-note"><span class="dn">Rejected (415):</span> PDF, DOCX, audio, video, images, archives, HTML, XML, executables</p>
+      <p class="detect-note"><span class="dn">Refused:</span> audio without an ASR deployment, scanned PDFs without OCR, video, images, archives, HTML, XML, executables</p>
       <p class="detect-note">Why: each parser is attack surface; the Platform export is already structured.</p>
     </aside>
   </div>`;
@@ -619,6 +634,19 @@ function platformPanel(form, agent) {
     <p class="detect-note">AgentLens replays checked-in recordings through the read-only adapter. Nothing is sent to or changed on the Platform.</p>`;
 }
 
+function inspectionMarkup(inspection) {
+  const detected = inspection.detected || {};
+  const suggestion = inspection.suggestion;
+  const preview = inspection.preview && inspection.preview[0];
+  const warnings = inspection.warnings || [];
+  const turns = preview && preview.turns
+    ? preview.turns.slice(0, 4).map((turn) => `<li><b>${esc(turn.role)}</b> ${esc(turn.text)}</li>`).join('')
+    : '';
+  return `<div class="bn ok"><span>✓</span><div><b>Detected ${esc(detected.format || 'file')}</b> · ${esc(detected.confidence || 'unknown')} · ${esc(detected.reason || '')}${suggestion ? ` · mapping <b>${esc(suggestion.profile.id)}@${esc(suggestion.profile.version)}</b> via ${esc(suggestion.source)}` : ''}</div></div>
+    ${warnings.length ? `<p class="note"><b>Warnings:</b> ${warnings.map(esc).join(' · ')}</p>` : ''}
+    ${turns ? `<p class="note"><b>Preview</b> · ${esc(preview.conversation_id)}<ul>${turns}</ul></p>` : ''}`;
+}
+
 function validateStep(stats) {
   if (!stats || !Number(stats.conversations)) {
     const blocked = stats && stats.blocked;
@@ -642,47 +670,71 @@ function validateStep(stats) {
       <article class="kpi"><span class="l">Excluded</span><div class="v ${excluded ? 'am' : ''}">${int(excluded)}</div><span class="c">${invalid}% invalid${invalid > 20 ? ' · blocked' : ''}</span></article>
       <article class="kpi"><span class="l">With tool traces</span><div class="v">${int(stats.tool_traces || 0)}</div><span class="c">conversations with tool turns</span></article>
     </div>
+    ${state.form && state.form.upload && state.form.inspection ? inspectionMarkup(state.form.inspection) : ''}
     <p class="note validate-note">The engine masks PII before any model call. Records that cannot form a valid user/assistant exchange are excluded, never scored as zero.</p>
   </section>`;
 }
 
-function configStep(profile, configured, live) {
+function profileSummary(profiles, live) {
+  const primary = profiles[0] || null;
+  const calls = Math.max(1, Number(state.form.max) || 1) * 4 * Math.max(1, profiles.length);
+  return `<div class="panel-head"><div><h2>Profiles</h2><p>${profiles.length} selected; each gets its own run and verdict.</p></div></div>
+    <div class="plan-line"><span>Selected</span><b>${profiles.length || '—'}</b></div>
+    <div class="plan-line"><span>First profile</span><b>${primary ? esc(primary.name) : '—'}</b></div>
+    <div class="plan-line"><span>Pass threshold</span><b>${primary ? primary.threshold : '—'}</b></div>
+    <div class="plan-line"><span>Min coverage</span><b>${primary ? `${primary.min_coverage}%` : '—'}</b></div>
+    <div class="plan-line"><span>Metrics (first)</span><b>${primary ? primary.metrics : '—'}</b></div>
+    <div class="plan-line"><span>Judge calls</span><b>${live ? calls : 0}</b></div>`;
+}
+
+function syncProfileSummary() {
+  const box = $('#profile-summary');
+  const form = state.form;
+  if (box && form) box.innerHTML = profileSummary(form.profiles.map(profileOf).filter(Boolean), form.judge === 'llm');
+}
+
+function configStep(profiles, configured, live) {
   const form = state.form;
   const available = availableCount();
-  const calls = Math.max(1, Number(form.max) || 1) * 4;
+  const primary = profiles[0] || null;
+  const calls = Math.max(1, Number(form.max) || 1) * 4 * Math.max(1, profiles.length);
   return `<div class="wiz-grid config-grid">
     <section class="panel form">
       <div class="field">
-        <label for="profile">Evaluation profile</label>
-        <select id="profile">
-          ${state.profiles.map((item) => `<option value="${esc(item.id)}" ${item.id === form.profile ? 'selected' : ''}>${esc(item.name)} · ${item.metrics} metrics</option>`).join('')}
-        </select>
-        <p class="hint">${profile ? esc(profile.description) : 'The profile decides which metrics are in scope and the pass threshold.'}</p>
+        <label>Evaluation profiles</label>
+        <ul class="checklist profiles-check">
+          ${state.profiles.map((item) => `<li><label><input type="checkbox" data-profile="${esc(item.id)}" ${form.profiles.includes(item.id) ? 'checked' : ''}> ${esc(item.name)} · ${item.metrics} metrics</label></li>`).join('')}
+          <li><label><input type="checkbox" id="profileAll" ${form.profiles.length === state.profiles.length ? 'checked' : ''}> All profiles (${state.profiles.length} runs)</label></li>
+        </ul>
+        <p class="hint">Select one or more. Each profile runs as its own evaluation because its metrics, weights and pass threshold differ.</p>
       </div>
       <div class="field">
         <label>Judge</label>
         <div class="seg" role="group" aria-label="Judge">
-          <button type="button" class="${form.judge === 'fake' ? 'on' : ''}" data-set="judge" data-value="fake">Deterministic</button>
           <button type="button" class="${form.judge === 'llm' ? 'on' : ''}" data-set="judge" data-value="llm" ${configured ? '' : 'disabled'}>Live model</button>
         </div>
-        <p class="hint">${configured ? `Live model calls use ${esc(state.config.deployment)}. Deterministic is free and tests the pipeline, not judgment quality.` : 'The live model is unavailable because the server has no endpoint configured.'}</p>
+        <p class="hint">${configured ? `Every metric is scored by ${esc(state.config.deployment)} against its rubric; each finding must cite the turns it used.` : 'The live model is unavailable because the server has no endpoint configured. There is no evaluation without it.'}</p>
+        <label class="developer-toggle"><input type="checkbox" id="developerMode" ${form.developer ? 'checked' : ''}> Developer: pipeline check (fake judge)</label>
+        ${form.developer ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge returns one fixed placeholder score for every metric. It exists to test the pipeline when the model is unreachable; its numbers say nothing about your data.</div></div>` : ''}
+      </div>
+      <div class="field">
+        <label>Model connectivity</label>
+        <div class="model-test">
+          <button class="btn ghost sm" type="button" id="testModel">Test model</button>
+          ${state.modelTest && state.modelTest.pending ? '<span class="hint">Testing...</span>' : ''}
+          ${state.modelTest && !state.modelTest.pending ? (state.modelTest.ok ? `<span class="hint">Reachable in ${int(state.modelTest.latency_ms || 0)} ms</span>` : `<span class="hint">Failed: ${esc(state.modelTest.error || 'unknown error')}</span>`) : ''}
+        </div>
+        <p class="hint">Configured is not the same as reachable. A private endpoint also needs its network path.</p>
       </div>
       <div class="field">
         <label for="evalMax">Conversations to evaluate</label>
         <input id="evalMax" type="number" min="1" max="${Math.max(1, available)}" value="${Math.max(1, Math.min(Number(form.max) || 1, Math.max(1, available)))}">
-        <p class="hint">${available} conversation${available === 1 ? '' : 's'} available from this source. The run uses the first ${Math.min(Number(form.max) || 1, available)} in source order.</p>
+        <p class="hint">${available} conversation${available === 1 ? '' : 's'} available from this source. Each selected profile evaluates the first ${Math.min(Number(form.max) || 1, available)} in source order.</p>
       </div>
-      ${live && Number(form.max) > 20 ? `<div class="bn warn">${icon('alert')}<div><b>This live run is large.</b> About ${calls} model calls at four families per conversation. Lower the count or switch to the deterministic judge for a faster validation pass.</div></div>` : ''}
+      ${live && Number(form.max) > 20 ? `<div class="bn warn">${icon('alert')}<div><b>This live run is large.</b> About ${calls} model calls across ${profiles.length} profile${profiles.length === 1 ? '' : 's'}. Lower the count or narrow the profiles.</div></div>` : ''}
     </section>
     <aside class="eval-side">
-      <section class="panel">
-        <div class="panel-head"><div><h2>Profile</h2><p>What the router will scope.</p></div></div>
-        <div class="plan-line"><span>Pass threshold</span><b>${profile ? profile.threshold : '—'}</b></div>
-        <div class="plan-line"><span>Min coverage</span><b>${profile ? `${profile.min_coverage}%` : '—'}</b></div>
-        <div class="plan-line"><span>Min sample</span><b>${profile ? profile.min_sample : '—'}</b></div>
-        <div class="plan-line"><span>Metrics</span><b>${profile ? profile.metrics : '—'}</b></div>
-        <div class="plan-line"><span>Judge calls</span><b>${live ? calls : 0}</b></div>
-      </section>
+      <section class="panel" id="profile-summary">${profileSummary(profiles, live)}</section>
       <section class="panel guard">
         <div class="panel-head"><div><h2>What the judge sees</h2><p>Guardrails applied before any call.</p></div></div>
         <ul class="checklist">
@@ -696,26 +748,30 @@ function configStep(profile, configured, live) {
   </div>`;
 }
 
-function reviewStep(profile, configured) {
+function reviewStep(profiles, configured) {
   const form = state.form;
   const stats = datasetStats();
   const max = Math.max(1, Math.min(Number(form.max) || 1, Math.max(1, Number(stats && stats.conversations) || 1)));
   const live = form.judge === 'llm';
-  const calls = live ? max * 4 : 0;
+  const calls = live ? max * 4 * Math.max(1, profiles.length) : 0;
   const minutes = Math.max(1, Math.round((max * 40) / 60));
+  const names = profiles.map((profile) => `${profile.name} @${profile.version}`).join(', ');
   return `<section class="panel review-panel">
-    <div class="panel-head"><div><h2>Review</h2><p>Nothing has run yet. Starting writes a run record and snapshots this configuration.</p></div></div>
+    <div class="panel-head"><div><h2>Review</h2><p>Nothing has run yet. Starting writes ${profiles.length === 1 ? 'one run record' : `${profiles.length} run records`} and snapshots this configuration.</p></div></div>
     <div class="review-lines">
       <div class="plan-line"><span>Mode</span><b>Passive</b></div>
       <div class="plan-line"><span>Source</span><b>${esc(sourceLabelLong())}</b></div>
       <div class="plan-line"><span>Scope</span><b>${max} conversation${max === 1 ? '' : 's'} · first in source order</b></div>
-      <div class="plan-line"><span>Profile</span><b>${profile ? `${esc(profile.name)} @${esc(profile.version)}` : '—'}</b></div>
-      <div class="plan-line"><span>Judge</span><b>${live ? `Live model · ${esc(state.config.deployment)}` : 'Deterministic'}</b></div>
+      <div class="plan-line"><span>Profiles</span><b>${profiles.length} · ${esc(names)}</b></div>
+      <div class="plan-line"><span>Judge</span><b>${live ? `Live model · ${esc(state.config.deployment)}` : 'Pipeline check (fake) — placeholder scores'}</b></div>
+      <div class="plan-line"><span>Runs</span><b>${profiles.length} separate verdict${profiles.length === 1 ? '' : 's'}</b></div>
       <div class="plan-line"><span>Budget</span><b>${calls} model calls · ~${minutes} min</b></div>
       <div class="plan-line"><span>Safeguards</span><b>PII masked · evidence verified · score computed in code</b></div>
     </div>
-    ${live && !configured ? `<div class="bn bad">${icon('alert')}<div>The live model is not configured. Go back and choose the deterministic judge.</div></div>` : ''}
-    ${live && max > 20 ? `<div class="bn warn">${icon('alert')}<div><b>Large live run.</b> ${calls} model calls. You can reduce the conversation count in the previous step.</div></div>` : ''}
+    ${!live ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge gives every metric the same fixed placeholder score; a 75.8 says nothing about your data. Use Live model for findings that mean something.</div></div>` : ''}
+    ${live && !configured ? `<div class="bn bad">${icon('alert')}<div>The live model is not configured. Go back and configure the endpoint; without it no evaluation can run.</div></div>` : ''}
+    ${live && form.liveTestFailed ? `<div class="bn bad">${icon('alert')}<div>The last model test failed. Go back and test the endpoint; a run cannot start until it answers.</div></div>` : ''}
+    ${live && max > 20 ? `<div class="bn warn">${icon('alert')}<div><b>Large live run.</b> ${calls} model calls across ${profiles.length} profile${profiles.length === 1 ? '' : 's'}. You can reduce the conversation count in the previous step.</div></div>` : ''}
   </section>`;
 }
 
@@ -723,9 +779,13 @@ function stepValid() {
   const form = state.form;
   if (form.step === 1) return true;
   if (form.step === 2 || form.step === 3) return sourceReady();
-  if (form.step === 4) return !!profileOf(form.profile) && Number(form.max) >= 1;
+  if (form.step === 4) return form.profiles.length > 0 && Number(form.max) >= 1;
   if (form.step === 5) {
-    return sourceReady() && !(form.judge === 'llm' && !(state.config && state.config.configured));
+    return (
+      sourceReady() &&
+      !(form.judge === 'llm' && !(state.config && state.config.configured)) &&
+      !(form.judge === 'llm' && form.liveTestFailed)
+    );
   }
   return false;
 }
@@ -734,7 +794,7 @@ function viewEvaluate() {
   const form = state.form;
   const configured = !!(state.config && state.config.configured);
   const agent = agentOf(form.agent);
-  const profile = profileOf(form.profile) || state.profiles[0] || null;
+  const profiles = form.profiles.map(profileOf).filter(Boolean);
   const live = form.judge === 'llm';
   const stats = datasetStats();
 
@@ -746,8 +806,8 @@ function viewEvaluate() {
     </div>
     ${form.source === 'paste' ? pastePanel(form) : form.source === 'upload' ? uploadPanel(form) : platformPanel(form, agent)}`;
   } else if (form.step === 3) body = validateStep(stats);
-  else if (form.step === 4) body = configStep(profile, configured, live);
-  else body = reviewStep(profile, configured);
+  else if (form.step === 4) body = configStep(profiles, configured, live);
+  else body = reviewStep(profiles, configured);
 
   return `
     <header class="page-head wizard-head">
@@ -856,8 +916,8 @@ async function uploadFile(file) {
   const suffix = (name.split('.').pop() || '').toLowerCase();
   form.upload = null;
   form.uploadError = null;
-  if (!['txt', 'csv', 'json', 'jsonl', 'xlsx'].includes(suffix)) {
-    form.uploadError = `HTTP 415 — .${suffix || '?'} files are not accepted. AgentLens only parses text-based TXT, CSV, JSON and JSONL to keep the parser attack surface small.`;
+  if (!['txt', 'csv', 'tsv', 'json', 'jsonl', 'xlsx', 'pdf', 'docx', 'mp3', 'wav', 'm4a', 'mp4'].includes(suffix)) {
+    form.uploadError = `HTTP 415 — .${suffix || '?'} files are not accepted. Accepted: TXT, CSV, JSON, JSONL, XLSX, PDF, DOCX and audio.`;
     render();
     return;
   }
@@ -869,7 +929,7 @@ async function uploadFile(file) {
   let text = '';
   let dataBase64 = null;
   try {
-    if (suffix === 'xlsx') {
+    if (['xlsx', 'pdf', 'docx', 'mp3', 'wav', 'm4a', 'mp4'].includes(suffix)) {
       dataBase64 = await readFileBase64(file);
     } else {
       text = await readFileText(file);
@@ -885,11 +945,16 @@ async function uploadFile(file) {
     return;
   }
   form.uploading = name;
+  form.inspection = null;
   render();
+  const payload = dataBase64 === null ? { name, text } : { name, data_base64: dataBase64 };
   try {
+    // Show what the engine understood before the run; the upload then uses the same automatic
+    // mapping, so the preview and the evaluated conversations cannot disagree.
+    form.inspection = await api('/inspect/file', { method: 'POST', body: JSON.stringify(payload) });
     const summary = await api('/uploads', {
       method: 'POST',
-      body: JSON.stringify(dataBase64 === null ? { name, text } : { name, data_base64: dataBase64 }),
+      body: JSON.stringify({ ...payload, auto: true }),
     });
     form.upload = summary;
     form.uploading = null;
@@ -910,6 +975,7 @@ function bindEvaluate() {
       const value = button.getAttribute('data-value');
       if (form[key] === value) return;
       form[key] = value;
+      if (key === 'judge') form.liveTestFailed = false;
       if (key === 'source') {
         if (value === 'platform') {
           let agent = agentOf(form.agent);
@@ -932,10 +998,64 @@ function bindEvaluate() {
     });
   });
 
-  const profile = $('#profile');
-  if (profile) {
-    profile.addEventListener('change', (event) => {
-      form.profile = event.target.value;
+  $$('[data-profile]').forEach((box) => {
+    box.addEventListener('change', () => {
+      const id = box.getAttribute('data-profile');
+      const all = $('#profileAll');
+      if (box.checked) {
+        if (!form.profiles.includes(id)) form.profiles.push(id);
+        if (all) all.checked = form.profiles.length === state.profiles.length;
+      } else {
+        form.profiles = form.profiles.filter((item) => item !== id);
+        if (all) all.checked = false;
+      }
+      // Re-render the side summary only. Rebuilding the panel would drop keyboard focus from the
+      // checkbox the user is tabbing through.
+      syncProfileSummary();
+      syncWizardNext();
+    });
+  });
+
+  const profileAll = $('#profileAll');
+  if (profileAll) {
+    profileAll.addEventListener('change', () => {
+      form.profiles = profileAll.checked
+        ? state.profiles.map((item) => item.id)
+        : [state.profiles[0].id];
+      $$('[data-profile]').forEach((box) => {
+        box.checked = form.profiles.includes(box.getAttribute('data-profile'));
+      });
+      syncProfileSummary();
+      syncWizardNext();
+    });
+  }
+
+  const developerMode = $('#developerMode');
+  if (developerMode) {
+    developerMode.addEventListener('change', () => {
+      form.developer = developerMode.checked;
+      form.judge = developerMode.checked ? 'fake' : 'llm';
+      form.liveTestFailed = false;
+      render();
+    });
+  }
+
+  const testModel = $('#testModel');
+  if (testModel) {
+    testModel.addEventListener('click', async () => {
+      state.modelTest = { pending: true };
+      render();
+      try {
+        const result = await api('/model/test', { method: 'POST' });
+        state.modelTest = result;
+        form.liveTestFailed = !result.ok;
+        if (result.ok) toast(`Model reachable in ${result.latency_ms || 0} ms`);
+        else toast('Model test failed', 'error');
+      } catch (error) {
+        state.modelTest = { ok: false, error: error.message };
+        form.liveTestFailed = true;
+        toast(error.message, 'error');
+      }
       render();
     });
   }
@@ -1027,23 +1147,6 @@ function bindEvaluate() {
   const template = $('#dlTemplate');
   if (template) template.addEventListener('click', downloadCsvTemplate);
 
-  const pdf = $('#tryPdf');
-  if (pdf) {
-    pdf.addEventListener('click', async () => {
-      form.upload = null;
-      form.uploadError = null;
-      try {
-        await api('/uploads', {
-          method: 'POST',
-          body: JSON.stringify({ name: 'incident_report.pdf', text: '%PDF-1.7 sample' }),
-        });
-        form.uploadError = 'The API accepted a PDF, which should not happen.';
-      } catch (error) {
-        form.uploadError = `HTTP ${error.status || 415} — ${error.message}`;
-      }
-      render();
-    });
-  }
 
   const agentSelect = $('#platformAgent');
   if (agentSelect) {
@@ -1187,27 +1290,46 @@ async function submitEvaluation() {
     toast('The model endpoint is not configured.', 'error');
     return;
   }
+  if (form.judge === 'llm' && form.liveTestFailed) {
+    toast('The model test failed; fix the endpoint before running.', 'error');
+    return;
+  }
+  const profiles = form.profiles.slice();
+  if (!profiles.length) {
+    toast('Select at least one evaluation profile.', 'error');
+    return;
+  }
   const button = $('#wizNext');
   if (button) button.disabled = true;
   try {
-    const run = await api('/evaluations', {
-      method: 'POST',
-      body: JSON.stringify({
-        profile: form.profile,
-        judge: form.judge,
-        source: form.source,
-        text: form.source === 'paste' ? form.text : null,
-        upload_id: form.source === 'upload' && form.upload ? form.upload.id : null,
-        platform_agent_id: form.source === 'platform' ? form.agent : null,
-        platform_from: form.source === 'platform' ? form.platformFrom || null : null,
-        platform_to: form.source === 'platform' ? form.platformTo || null : null,
-        max_conversations: Math.max(1, Math.min(Number(form.max) || 1, availableCount())),
-      }),
-    });
-    toast('Evaluation queued.');
-    const target = `#/runs/${run.id}`;
-    if (location.hash === target) render();
-    else location.hash = target;
+    const base = {
+      judge: form.judge,
+      source: form.source,
+      text: form.source === 'paste' ? form.text : null,
+      upload_id: form.source === 'upload' && form.upload ? form.upload.id : null,
+      platform_agent_id: form.source === 'platform' ? form.agent : null,
+      platform_from: form.source === 'platform' ? form.platformFrom || null : null,
+      platform_to: form.source === 'platform' ? form.platformTo || null : null,
+      max_conversations: Math.max(1, Math.min(Number(form.max) || 1, availableCount())),
+    };
+    const runs = [];
+    for (const profile of profiles) {
+      runs.push(
+        await api('/evaluations', {
+          method: 'POST',
+          body: JSON.stringify({ ...base, profile }),
+        }),
+      );
+    }
+    if (runs.length === 1) {
+      toast('Evaluation queued.');
+      const target = `#/runs/${runs[0].id}`;
+      if (location.hash === target) render();
+      else location.hash = target;
+    } else {
+      toast(`${runs.length} profile runs queued.`);
+      location.hash = `#/batch/${runs.map((run) => run.id).join(',')}`;
+    }
   } catch (error) {
     toast(error.message, 'error');
     if (button) button.disabled = false;
@@ -1229,6 +1351,25 @@ async function viewRuns() {
     <section class="panel">
       <div class="panel-head"><div><h2>All runs</h2><p>${runs.length} run${runs.length === 1 ? '' : 's'} · ${runs.filter((run) => run.status === 'done').length} complete</p></div></div>
       ${runs.length ? runTable(runs) : emptyRuns()}
+    </section>`;
+}
+
+async function viewBatch(route) {
+  const ids = route.ids || [];
+  const runs = await Promise.all(ids.map((id) => api(`/evaluations/${encodeURIComponent(id)}`)));
+  const terminal = (status) => status === 'done' || status === 'error';
+  if (runs.some((run) => !terminal(run.status))) state.pollBatch = ids;
+  return `
+    <a class="back" href="#/runs">${icon('back')} All runs</a>
+    <header class="page-head">
+      <div><span class="eyebrow">Multi-profile evaluation</span><h1>Batch results</h1>
+        <p class="sub">${runs.length} profiles, each with its own run and verdict. Profiles are not averaged into one score because their metrics, weights and thresholds differ.</p>
+      </div>
+      <div class="head-actions"><a class="btn ghost sm" href="#/evaluate">${icon('play')} New evaluation</a></div>
+    </header>
+    <section class="panel">
+      <div class="panel-head"><div><h2>Profile runs</h2><p>${runs.filter((run) => run.status === 'done').length} of ${runs.length} complete.</p></div></div>
+      ${runs.length ? runTable(runs) : '<p class="note">No runs in this batch.</p>'}
     </section>`;
 }
 
@@ -1287,6 +1428,8 @@ async function viewRun(route) {
     </header>
 
     ${compareStrip}
+
+    ${summary.judge === 'fake' ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge gives every metric the same fixed placeholder score. A number like 75.8 says nothing about your data; choose Live model for findings that mean something.</div></div>` : ''}
 
     <section class="verdict-panel ${cls}">
       <div class="ring" style="--pct:${Math.max(0, Math.min(100, overall))};--ring:${ring}">
@@ -1358,7 +1501,7 @@ async function viewRun(route) {
     <section class="panel">
       <div class="panel-head">
         <div><h2>Run ledger</h2><p>What the run called, and what it cost.</p></div>
-        <span class="pill ${usage ? 'amber' : 'muted'}">${usage ? 'model-backed' : 'deterministic'}</span>
+        <span class="pill ${usage ? 'amber' : 'muted'}">${usage ? 'model-backed' : 'pipeline check'}</span>
       </div>
       ${usage ? `
         <div class="usage-grid">
@@ -1368,7 +1511,7 @@ async function viewRun(route) {
           <div><dt>Tokens</dt><dd>${usage.prompt_tokens} in · ${usage.completion_tokens} out</dd></div>
           <div><dt>Latency</dt><dd>${(Number(usage.latency_ms || 0) / 1000).toFixed(1)} s</dd></div>
           <div><dt>Estimated cost</dt><dd>${usage.estimated_cost_usd == null ? 'prices not configured' : `$${num(usage.estimated_cost_usd, 4)}`}</dd></div>
-        </div>` : '<p class="note">The deterministic judge runs in-process. There are no model calls, tokens or cost to report.</p>'}
+        </div>` : '<p class="note">The pipeline check runs in-process. There are no model calls, tokens or cost to report, and the scores are placeholders.</p>'}
       <div class="run-foot">
         <span>run key <code>${esc(report.run_key || '—')}</code></span>
         <span>${esc(report.mode || 'passive')} mode${report.profile && report.profile.version ? ` · profile v${esc(report.profile.version)}` : ''}</span>
@@ -1395,7 +1538,7 @@ function progressPanel(run) {
   }
   const expected = Number(run.expected_calls || 0);
   const made = Number(run.calls_made || 0);
-  const deterministic = run.judge === 'fake';
+  const pipelineCheck = run.judge === 'fake';
   const pct = expected ? Math.min(96, Math.round((made / expected) * 100)) : 8;
   return `<a class="back" href="#/runs">${icon('back')} All runs</a>
     <header class="page-head">
@@ -1407,11 +1550,11 @@ function progressPanel(run) {
     <section class="panel progress-panel">
       <div class="progress-head">
         <span class="spinner" aria-hidden="true"></span>
-        <div><h2>Evaluating</h2><p>${deterministic ? 'Deterministic checks and the fake judge run in-process.' : 'The live judge scores each family in sequence.'}</p></div>
+        <div><h2>Evaluating</h2><p>${pipelineCheck ? 'Pipeline check: the fake judge runs in-process; scores are placeholders.' : 'The live judge scores each family for several conversations at once.'}</p></div>
         <span class="pill">${elapsed(run.created_at)}s</span>
       </div>
-      <div class="progress ${deterministic ? 'indeterminate' : ''}"><i style="width:${pct}%"></i></div>
-      <div class="progress-meta"><span>${deterministic ? 'No model calls' : `${made} of ${expected} judge calls`}</span><span>${run.sample_size ? `${run.sample_size} conversations` : 'loading source'}</span></div>
+      <div class="progress ${pipelineCheck ? 'indeterminate' : ''}"><i style="width:${pct}%"></i></div>
+      <div class="progress-meta"><span>${pipelineCheck ? 'No model calls' : `${made} of ${expected} judge calls`}</span><span>${run.sample_size ? `${run.sample_size} conversations` : 'loading source'}</span></div>
       <p class="progress-foot">This page refreshes every 1.6 seconds. A four-conversation live run takes roughly two minutes; one conversation takes about forty seconds.</p>
     </section>`;
 }
@@ -1582,7 +1725,7 @@ async function viewReview() {
           </div>
         </article>`).join('') : `<section class="panel"><div class="empty">
           <span class="empty-orb" aria-hidden="true"></span><h3>Nothing waiting</h3>
-          <p>Rejected findings land here. Run the sample with the deterministic judge to see the review path, or run the live model for findings you can trust.</p>
+          <p>Rejected findings land here. Run the sample to see the review path.</p>
           <a class="btn" href="#/evaluate">${icon('play')} Run an evaluation</a>
         </div></section>`}
     </div>`;
@@ -1649,6 +1792,9 @@ async function viewCompare(route) {
     if (value == null || value === 0) return '<span class="pill muted">no change</span>';
     return `<span class="pill ${value > 0 ? 'ok' : 'alert'}">${value > 0 ? '+' : ''}${num(value, 1)}</span>`;
   };
+  // A conversation scored in only one of the two runs has no delta; "no change" would claim a comparison that was never made.
+  const pairedChange = (row) =>
+    row.before == null || row.after == null ? '<span class="note">not in both runs</span>' : change(row.delta);
 
   const metricRows = diff.metrics
     .map(
@@ -1669,7 +1815,7 @@ async function viewCompare(route) {
         <td>${esc(row.conversation_id)}</td>
         <td class="num">${fmt(row.before)}</td>
         <td class="num">${fmt(row.after)}</td>
-        <td class="num">${change(row.delta)}</td>
+        <td>${pairedChange(row)}</td>
       </tr>`,
     )
     .join('');
@@ -1745,7 +1891,7 @@ function viewProfiles() {
 async function boot() {
   renderRail({ name: 'overview', path: '/' });
   try {
-    const [health, config, system, profiles, metrics, reviews, agents, sample] = await Promise.all([
+    const [health, system, config, profiles, metrics, reviews, agents, sample] = await Promise.all([
       api('/health'),
       api('/system'),
       api('/config'),
@@ -1769,12 +1915,15 @@ async function boot() {
     state.form = {
       step: 1,
       source: 'paste',
-      profile: preferred,
-      judge: config.configured ? 'llm' : 'fake',
+      profiles: [preferred],
+  judge: 'llm',
+  developer: false,
+  liveTestFailed: false,
       text: '',
       detection: { ...EMPTY_DETECTION },
       detectionFor: '',
       upload: null,
+      inspection: null,
       uploadError: null,
       uploading: null,
       agent: firstAgent ? firstAgent.id : null,
@@ -1797,3 +1946,4 @@ window.addEventListener('hashchange', () => {
 });
 
 boot();
+

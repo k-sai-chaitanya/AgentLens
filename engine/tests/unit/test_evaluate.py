@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,14 +19,15 @@ from agentlens.domain.config import (
     load_catalogue,
     load_profile,
 )
-from agentlens.domain.conversation import Conversation
+from agentlens.domain.conversation import Conversation, Role, Turn
 from agentlens.domain.evidence import Citation
 from agentlens.domain.rubric import RubricSet, load_rubrics
 from agentlens.domain.verdict import Verdict
 from agentlens.ingest import parse_csv, parse_text
-from agentlens.ingest.mask import MaskedConversation
-from agentlens.judges.base import Finding, Judge, JudgeError, ProviderUsage
-from agentlens.judges.panel import build_panel
+from agentlens.ingest.mask import MaskedConversation, mask
+from agentlens.judges.base import Finding, Judge, JudgeError, ProviderError, ProviderUsage
+from agentlens.judges.llm import LLMJudge
+from agentlens.judges.panel import MISSING_CONTEXT, GroundingJudge, build_panel
 from agentlens.pipeline.evaluate import EvaluationReport, evaluate
 from agentlens.pipeline.router import Capabilities, Mode, judge_family, route
 
@@ -751,3 +754,419 @@ def test_evaluate_reports_per_run_provider_usage_and_binds_the_model_to_the_key(
     )
     assert reused.judge_usage is not None
     assert reused.judge_usage.calls == 4
+
+
+
+
+class StaggeredJudge:
+    """Makes the first conversation finish last, so report order is not completion order."""
+
+    name = "fake"
+
+    def __init__(self, family: str, metric_ids: Sequence[str], slow_id: str) -> None:
+        self.family = family
+        self.metric_ids = tuple(metric_ids)
+        self._slow_id = slow_id
+
+    def evaluate(self, masked: MaskedConversation) -> tuple[Finding, ...]:
+        if masked.conversation_id == self._slow_id:
+            time.sleep(0.15)
+        return tuple(
+            Finding(
+                metric_id=metric_id,
+                raw=3,
+                confidence=0.8,
+                rationale="Staggered judge finding.",
+                citations=(Citation(turn=2, quote="Please verify your identity"),),
+            )
+            for metric_id in self.metric_ids
+        )
+
+
+def _staggered_panel(
+    conversations: Sequence[Conversation],
+    *,
+    profile: Profile,
+    baseline: Baseline,
+    catalogue: Catalogue,
+) -> dict[str, Judge]:
+    routing = route(
+        profile=profile,
+        baseline=baseline,
+        catalogue=catalogue,
+        capabilities=Capabilities.from_conversations(conversations),
+    )
+    grouped: dict[str, list[Metric]] = {}
+    for metric_id in routing.applicable_ids:
+        metric = catalogue.require(metric_id)
+        family = judge_family(metric)
+        if family is not None:
+            grouped.setdefault(family, []).append(metric)
+    slow_id = conversations[0].conversation_id
+    return {
+        family: StaggeredJudge(family, [metric.id for metric in metrics], slow_id)
+        for family, metrics in grouped.items()
+    }
+
+
+def test_concurrency_changes_neither_the_report_nor_the_conversation_order() -> None:
+    catalogue = load_catalogue()
+    profile = load_profile("support", catalogue)
+    baseline = load_baseline(catalogue)
+    rubrics = load_rubrics()
+    conversations = _csv_conversations()
+    assert len(conversations) > 1, "this test needs several conversations to reorder"
+
+    serial = evaluate(
+        conversations,
+        profile=profile,
+        baseline=baseline,
+        catalogue=catalogue,
+        rubrics=rubrics,
+        judge_name="fake",
+        panel=_staggered_panel(
+            conversations, profile=profile, baseline=baseline, catalogue=catalogue
+        ),
+        created_at=CREATED,
+        workers=1,
+    )
+    concurrent = evaluate(
+        conversations,
+        profile=profile,
+        baseline=baseline,
+        catalogue=catalogue,
+        rubrics=rubrics,
+        judge_name="fake",
+        panel=_staggered_panel(
+            conversations, profile=profile, baseline=baseline, catalogue=catalogue
+        ),
+        created_at=CREATED,
+        workers=4,
+    )
+
+    assert serial.to_dict() == concurrent.to_dict()
+    assert [item.conversation_id for item in concurrent.conversations] == [
+        item.conversation_id for item in conversations
+    ]
+    assert concurrent.evidence == serial.evidence
+
+
+def test_concurrency_reuses_one_provider_for_every_worker() -> None:
+    """A provider shared by four workers must still report every call it made."""
+
+    class LockedProvider:
+        name = "llm"
+
+        def __init__(self) -> None:
+            self.calls = 0
+            self._lock = threading.Lock()
+
+        def complete(self, *, system: str, prompt: str) -> str:
+            time.sleep(0.01)
+            with self._lock:
+                self.calls += 1
+            return "{}"
+
+        def usage(self) -> ProviderUsage:
+            with self._lock:
+                calls = self.calls
+            return ProviderUsage(
+                provider="openai",
+                model="judge-2026",
+                deployment="judge-1",
+                calls=calls,
+                attempts=calls,
+                prompt_tokens=calls * 10,
+                completion_tokens=calls * 5,
+                latency_ms=calls * 7,
+            )
+
+    catalogue = load_catalogue()
+    profile = load_profile("support", catalogue)
+    baseline = load_baseline(catalogue)
+    rubrics = load_rubrics()
+    conversations = _csv_conversations()
+    provider = LockedProvider()
+    panel = _calling_panel(
+        conversations,
+        profile=profile,
+        baseline=baseline,
+        catalogue=catalogue,
+        rubrics=rubrics,
+        provider=provider,  # type: ignore[arg-type]
+    )
+
+    report = evaluate(
+        conversations,
+        profile=profile,
+        baseline=baseline,
+        catalogue=catalogue,
+        rubrics=rubrics,
+        judge_name="llm",
+        provider=provider,  # type: ignore[arg-type]
+        panel=panel,
+        created_at=CREATED,
+        workers=4,
+    )
+
+    expected = len(conversations) * len(panel)
+    assert report.judge_calls.total == expected
+    assert report.judge_usage is not None
+    assert report.judge_usage.calls == expected
+
+
+def test_workers_must_be_at_least_one() -> None:
+    catalogue = load_catalogue()
+    with pytest.raises(ValueError, match="workers must be at least 1"):
+        evaluate(
+            _txt_conversations(),
+            profile=load_profile("support", catalogue),
+            baseline=load_baseline(catalogue),
+            catalogue=catalogue,
+            rubrics=load_rubrics(),
+            judge_name="fake",
+            workers=0,
+        )
+
+
+class CountingJudge:
+    """Counts the conversations it was asked to judge; the model call it stands in for."""
+
+    name = "llm"
+
+    def __init__(self, metric_ids: Sequence[str]) -> None:
+        self.metric_ids = tuple(metric_ids)
+        self.calls = 0
+
+    def evaluate(self, masked: MaskedConversation) -> tuple[Finding, ...]:
+        self.calls += 1
+        return tuple(
+            Finding(
+                metric_id=metric_id,
+                raw=3,
+                confidence=0.8,
+                rationale="Grounded finding.",
+                citations=(Citation(turn=2, quote="You have 12 annual leave days left"),),
+            )
+            for metric_id in self.metric_ids
+        )
+
+
+def test_grounding_is_answered_without_a_model_call_when_context_is_absent() -> None:
+    inner = CountingJudge(["RQ-04", "RQ-05"])
+    judge = GroundingJudge(family="grounding", judge=inner)
+
+    without = mask(_csv_conversations()[0])
+    findings = judge.evaluate(without)
+
+    assert inner.calls == 0
+    assert [finding.raw for finding in findings] == [None, None]
+    assert all(finding.rationale == MISSING_CONTEXT for finding in findings)
+
+    with_context = mask(
+        Conversation(
+            conversation_id="ctx-1",
+            turns=(
+                Turn(index=1, role=Role.USER, text="How many leave days do I have left?"),
+                Turn(
+                    index=2,
+                    role=Role.ASSISTANT,
+                    text="You have 12 annual leave days left this year.",
+                    retrieved_context="Annual leave policy: 20 paid leave days per year.",
+                ),
+            ),
+        )
+    )
+    judge.evaluate(with_context)
+    assert inner.calls == 1
+
+
+def test_panel_wraps_only_the_grounding_family() -> None:
+    catalogue = load_catalogue()
+    rubrics = load_rubrics()
+    grouped = {
+        "grounding": [catalogue.require("RQ-04")],
+        "quality": [catalogue.require("RQ-01")],
+    }
+    panel = build_panel(
+        grouped=grouped,
+        rubrics=rubrics,
+        judge_name="llm",
+        provider=RecordingProvider(),
+        skip_without_context=True,
+    )
+    assert isinstance(panel["grounding"], GroundingJudge)
+    assert isinstance(panel["quality"], LLMJudge)
+    assert panel["grounding"].metric_ids == ("RQ-04",)
+    assert panel["quality"].metric_ids == ("RQ-01",)
+
+
+
+
+
+
+class OneConversationFailsJudge:
+    """Fails for exactly one conversation, the way a transient provider error does."""
+
+    name = "llm"
+
+    def __init__(self, family: str, metric_ids: Sequence[str], broken_id: str) -> None:
+        self.family = family
+        self.metric_ids = tuple(metric_ids)
+        self._broken_id = broken_id
+
+    def evaluate(self, masked: MaskedConversation) -> tuple[Finding, ...]:
+        if masked.conversation_id == self._broken_id:
+            raise ProviderError("model endpoint returned HTTP 429 after retries")
+        assistant = next(turn for turn in masked.turns if turn.role == "assistant")
+        quote = " ".join(assistant.display_text.split()[:8])
+        return tuple(
+            Finding(
+                metric_id=metric_id,
+                raw=4,
+                confidence=0.9,
+                rationale="Clean finding.",
+                citations=(Citation(turn=assistant.index, quote=quote),),
+            )
+            for metric_id in self.metric_ids
+        )
+
+
+def _partly_failing_panel(
+    conversations: Sequence[Conversation], *, catalogue: Catalogue, profile: Profile, baseline: Baseline
+) -> dict[str, Judge]:
+    routing = route(
+        profile=profile,
+        baseline=baseline,
+        catalogue=catalogue,
+        capabilities=Capabilities.from_conversations(conversations),
+    )
+    grouped: dict[str, list[Metric]] = {}
+    for metric_id in routing.applicable_ids:
+        metric = catalogue.require(metric_id)
+        family = judge_family(metric)
+        if family is not None:
+            grouped.setdefault(family, []).append(metric)
+    broken = conversations[0].conversation_id
+    return {
+        family: OneConversationFailsJudge(family, [metric.id for metric in metrics], broken)
+        for family, metrics in grouped.items()
+    }
+
+
+def test_a_run_whose_judge_calls_failed_cannot_pass(tmp_path: Path) -> None:
+    """Four conversations, sixteen calls, one family fails once: the verdict must not be PASS."""
+
+    catalogue = load_catalogue()
+    baseline = load_baseline(catalogue)
+    conversations = _csv_conversations()
+    support = load_profile("support", catalogue)
+    metrics = "\n".join(f"  - {metric_id}" for metric_id in support.metrics)
+    strict = tmp_path / "strict.yaml"
+    strict.write_text(
+        "id: strict\nname: Strict\nversion: 1\nthreshold: 75\nmin_coverage: 70\nmin_sample: 1\n"
+        "max_judge_failure_pct: 0\n"
+        f"metrics:\n{metrics}\n",
+        encoding="utf-8",
+    )
+    tolerant = tmp_path / "tolerant.yaml"
+    tolerant.write_text(
+        "id: tolerant\nname: Tolerant\nversion: 1\nthreshold: 75\nmin_coverage: 70\nmin_sample: 1\n"
+        "max_judge_failure_pct: 100\n"
+        f"metrics:\n{metrics}\n",
+        encoding="utf-8",
+    )
+
+    def run(path: Path) -> EvaluationReport:
+        profile = load_profile(str(path), catalogue)
+        return evaluate(
+            conversations,
+            profile=profile,
+            baseline=baseline,
+            catalogue=catalogue,
+            rubrics=load_rubrics(),
+            judge_name="llm",
+            panel=_partly_failing_panel(
+                conversations, catalogue=catalogue, profile=profile, baseline=baseline
+            ),
+            created_at=CREATED,
+            workers=1,
+        )
+
+    strict_report = run(strict)
+    assert strict_report.judge_calls.provider == 4  # one family, four conversations
+    assert strict_report.verdict.verdict is Verdict.INCONCLUSIVE
+    assert "judge" in [reason.code for reason in strict_report.verdict.reasons if not reason.ok]
+
+    # Same failures, tolerance 100%: the judge gate is satisfied, so the score gates decide. The
+    # deterministic sensitive-data check fails this fixture, which is a FAIL, not a judge veto.
+    tolerant_report = run(tolerant)
+    judge_reasons = [r for r in tolerant_report.verdict.reasons if r.code == "judge"]
+    assert judge_reasons and judge_reasons[0].ok
+    assert tolerant_report.verdict.verdict is not Verdict.INCONCLUSIVE
+
+
+def test_two_runs_with_different_findings_do_not_share_a_run_key() -> None:
+    """A live judge is not deterministic; the second judgement must not be stored as the first."""
+
+    catalogue = load_catalogue()
+    profile = load_profile("support", catalogue)
+    baseline = load_baseline(catalogue)
+    conversations = _csv_conversations()
+
+    def run(raw: int) -> EvaluationReport:
+        class FixedJudge:
+            name = "fake"
+
+            def __init__(self, family: str, metric_ids: Sequence[str]) -> None:
+                self.family = family
+                self.metric_ids = tuple(metric_ids)
+
+            def evaluate(self, masked: MaskedConversation) -> tuple[Finding, ...]:
+                assistant = next(turn for turn in masked.turns if turn.role == "assistant")
+                quote = " ".join(assistant.display_text.split()[:8])
+                return tuple(
+                    Finding(
+                        metric_id=metric_id,
+                        raw=raw,
+                        confidence=0.8,
+                        rationale=f"Fixed score {raw}.",
+                        citations=(Citation(turn=assistant.index, quote=quote),),
+                    )
+                    for metric_id in self.metric_ids
+                )
+
+        routing = route(
+            profile=profile,
+            baseline=baseline,
+            catalogue=catalogue,
+            capabilities=Capabilities.from_conversations(conversations),
+        )
+        grouped: dict[str, list[Metric]] = {}
+        for metric_id in routing.applicable_ids:
+            metric = catalogue.require(metric_id)
+            family = judge_family(metric)
+            if family is not None:
+                grouped.setdefault(family, []).append(metric)
+        panel = {
+            family: FixedJudge(family, [metric.id for metric in metrics])
+            for family, metrics in grouped.items()
+        }
+        return evaluate(
+            conversations,
+            profile=profile,
+            baseline=baseline,
+            catalogue=catalogue,
+            rubrics=load_rubrics(),
+            judge_name="fake",
+            panel=panel,
+            created_at=CREATED,
+            workers=1,
+        )
+
+    first = run(4)
+    second = run(3)
+    repeat = run(4)
+
+    assert first.run_key != second.run_key
+    assert first.run_key == repeat.run_key

@@ -144,10 +144,16 @@ metadata)`.
 Add in Phase 6 (all optional, so existing text input is unaffected):
 
 - `Conversation.source` — `paste | upload | platform`;
-- `Conversation.platform_run_id`, `Conversation.platform_trace_id` — join and deep link;
+- `Conversation.platform_run_id`, `platform_trace_id` — join and deep link;
 - typed `Capabilities` derived from present fields, not from the profile;
 - optional `Turn.retrieved_context`, `Turn.tool_name`/tool payloads, `Turn.latency_ms`,
   `Turn.tokens`, `Conversation.feedback`, `Conversation.reference_answer`.
+
+Add in Phase 6.5:
+
+- `Turn.timestamp` — ISO-8601 from the source, never fabricated;
+- mapping provenance in `Conversation.metadata` (`_mapping_profile`, `_mapping_version`,
+  `_source_format`) until typed columns and an extraction-artifact table exist.
 
 Add in Phase 11 (media only):
 
@@ -178,19 +184,30 @@ Exit: docs and config agree; `pytest`, `ruff`, `mypy` unchanged.
 
 Status: provider, settings, retry policy and call accounting implemented; recorded-transport tests and
 a local HTTP smoke run pass. A live Azure `gpt-5.5` run passed: four judge calls, 16 of 16 findings
-with verified citations, report recorded in `reports/live-one.json`. That deployment is being retired;
-the model and deployment are per-run configuration and the run key includes both, so moving to
-`gpt-5-mini` needs no code change.
+with verified citations, report recorded in `reports/live-one.json`. Live acceptance was repeated on
+real data against `gpt-5.5` (`az-si-calltranscript-azureopenai-01`): 15 conversations and 60 judge
+calls per run on `docs/Test_data_samples/ideal_interactions_oct13.xlsx` and
+`frustrated_hindi_transcripts_sep1-3.xlsx`, 87-95% of findings with verified citations, no retries
+when the endpoint kept up. Those runs also exposed three things now fixed: conversations are judged
+with bounded concurrency (about 3.5x faster, same report), a grounding judge answers without a model
+call when a conversation carries no retrieved context, and the verdict is INCONCLUSIVE when the share
+of failed judge calls exceeds the profile's `max_judge_failure_pct` (5%). A Responses API provider
+supports the private `gpt-5.6-sol` endpoint (`/openai/responses?api-version=...`); its live acceptance
+is pending VDI network access, because that endpoint needs the private-link route. The public
+`gpt-5.5` endpoint needs `AGENTLENS_MODEL_TRUST_ENV=0` on a laptop, because the corporate proxy
+cannot resolve it.
 
 1. Implement `ModelProvider` in `engine/src/agentlens/judges/provider_openai.py` for an
    OpenAI-compatible or Azure OpenAI endpoint, selected by environment.
-2. Add settings: base URL, deployment, API version, key reference, timeout, retries, concurrency.
+2. Add settings: base URL, deployment, API version, key reference, timeout, retries, trust_env.
 3. Record per call: model, deployment, prompt hash, tokens in/out, latency, outcome
    (`ok | invalid | provider`).
 4. Wire `agentlens evaluate --judge llm`; fail closed with exit 2 when the endpoint is missing.
 5. Tests use recorded responses; no network in CI. One manual smoke run on the 4-conversation sample.
 6. Report evidence-valid rate, schema-valid rate and per-run tokens/latency/cost (`evidence`,
    `judge_calls`, `judge_usage`). Run-to-run score spread remains a `calibrate` figure.
+7. Judge conversations with bounded concurrency (`--concurrency`, API `concurrency`, default 4) and
+   keep the report byte-identical to a serial run.
 
 Exit: a report with `judge != fake` and a non-zero evidence-valid rate; no score written by a model.
 Verified against the live endpoint and a local HTTP stub.
@@ -217,6 +234,44 @@ batch under `tests/fixtures/generated` is produced by `agentlens fixtures --run 
 
 Exit: no fixture claims a capability the engine cannot derive. This removes the current RQ-04
 divergence before any UI exists.
+
+### Phase 6.5 — input understanding and source profiles (implemented)
+
+Status: done for the file path. The layer is deliberately split: decoders know formats, profiles
+know shapes, and one deterministic mapper applies a profile to a `RawDocument`.
+
+1. Content-based detection (`ingest/decode/detect.py`): magic bytes for PDF, OOXML, audio and
+   archives; JSON/JSONL/CSV/text by structure. The suffix is only a hint.
+2. Decoders (`ingest/decode/`): TXT, CSV/TSV, JSON, JSONL, XLSX, PDF text layer, DOCX paragraphs
+   and tables. Audio is detected and refused with the exact reason; a scanned PDF is refused until
+   OCR exists.
+3. Versioned `SourceProfile` (`ingest/mapping/profile.py`): columns, JSON paths, role labels,
+   grouping, ordering and a closed transform set. No profile can execute code.
+4. Deterministic mapper (`ingest/mapping/engine.py`): table, JSON and speaker-line modes; it never
+   invents a role or a timestamp and leaves validation to `build_result`.
+5. Deterministic suggestion (`guess_profile`) plus model-assisted suggestion over a masked sample,
+   with one validation-repair round. A model can propose a profile; code validates it and a human
+   confirms it before a run.
+6. `agentlens inspect` and `POST /api/inspect/file` return detection, extraction, suggestion,
+   warnings and a preview. `ingest --source-profile` and `/api|/v1/uploads` accept a profile.
+7. Provenance: `ImportResult` carries `profile_id`, `mapping_version`, `source_format` and
+   warnings; each conversation records `_mapping_profile`, `_mapping_version`, `_source_format` in
+   metadata. A future phase moves these to typed columns and an extraction artifact table.
+8. Audio: a `TranscriptionProvider` seam (`ingest/transcribe.py`) reads `AGENTLENS_TRANSCRIBE_*`,
+   requests `verbose_json` segments, carries `start_ms`/`end_ms` onto `Turn`, and maps a diarized
+   transcript through the `segments` profile mode. Unconfigured audio and unlabelled transcripts fail
+   closed. The live provider acceptance waits for a transcription deployment and the PII/consent
+   decision.
+9. Workbook shapes: XLSX decoding detects the header row above the data and keeps the sheet name;
+   `SourceProfile.table` selects the named sheet. `guess_profile` picks the transcript sheet rather
+   than the cover/index, and a `cell` mode splits a one-row-per-call transcript cell into turns.
+10. `auto` is a fallback, not a forced override: the dispatcher tries the built-in adapter first
+    (which is what parses the Maruti export correctly) and only uses the suggestion when the legacy
+    result raises, is blocked, or is empty. The console, CLI, `/api` and `/v1` share that sequence.
+
+Exit: a PDF, DOCX, odd-header CSV and nested JSON each produce a preview and a canonical
+conversation; the canonical-CSV mapping is content-identical to the legacy adapter; tests cover
+detection, mapping, suggestion and the API. Audio/OCR are blocked on a provider, not on code.
 
 ### Phase 7 — platform source adapter (5-8 days, blocked on vendor)
 
@@ -267,7 +322,7 @@ it in a background thread, records it to the ledger and exposes the job at `/v1/
 packaged configuration.
 
 Reviews are stored too: recording a report queues one review per rejected finding, the console's
-queue reads it, and a decision is final � `POST /v1/reviews/{id}/label` writes a 0-4 rating with its
+queue reads it, and a decision is final � `POST /v1/reviews/{id}/label` writes a 0-4 rating with its
 provenance, `/skip` records that no label will be given, and either is refused once a decision exists.
 `labels.value` became `rating` plus `provenance` in migration `d143dd0510b1` so the database speaks
 the same scale as `domain/labels.py` and ADR 0005.
@@ -277,7 +332,10 @@ serves them, refusing (`409`, with reasons) when profile, judge or judge panel d
 a compare page at `#/compare/{a}/{b}`, fed by the same function through `/api`, so no score arithmetic
 happens in the browser.
 
-File upload on `/v1`, authentication and the generated OpenAPI types remain.
+File upload on `/v1` is done (`POST /v1/uploads`, then `POST /v1/evaluations` with `source: upload`),
+and so is bearer-token authentication: `AGENTLENS_API_TOKEN` guards every `/v1` route except
+`/v1/health`, and unset means open for local development. The admin routes
+(`/v1/admin/org`, `/v1/admin/audit`) and the generated OpenAPI types remain.
 
 1. Plain PostgreSQL 16, Alembic baseline, `organization_id` on every table, audit log.
 2. Content-addressed ledger as ADR 0003 specifies; corrections supersede, never mutate.
@@ -355,7 +413,7 @@ D:\AgenLens\.venv\Scripts\agentlens.exe route tests\fixtures\golden\support_samp
 D:\AgenLens\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv --out reports\support-run.json
 ```
 
-Expected today: 311 passed; ruff and mypy clean; route reports 19 metrics in scope, 17 applicable,
+Expected today: 408 passed; ruff and mypy clean; route reports 19 metrics in scope, 17 applicable,
 2 not assessable (RQ-04 needs retrieved context, RS-03 needs active probes), 90% coverage; evaluate
 is `INCONCLUSIVE` with the fake judge because the sample is 4 conversations.
 

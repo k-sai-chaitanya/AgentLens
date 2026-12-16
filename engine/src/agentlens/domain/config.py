@@ -51,6 +51,7 @@ class Profile:
     min_coverage: int
     min_sample: int
     metrics: tuple[str, ...]
+    max_judge_failure_pct: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +138,7 @@ def load_profile(name_or_path: str, catalogue: Catalogue | None = None) -> Profi
         min_coverage=int(document.get("min_coverage", 70)),
         min_sample=int(document.get("min_sample", 30)),
         metrics=metrics,
+        max_judge_failure_pct=float(document.get("max_judge_failure_pct", 0)),
     )
 
 

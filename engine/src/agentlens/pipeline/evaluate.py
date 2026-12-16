@@ -20,6 +20,7 @@ Rules enforced here and nowhere else:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -54,6 +55,10 @@ from agentlens.pipeline.router import (
 SCORED = "scored"
 NOT_ASSESSABLE = "not_assessable"
 KPI_ONLY = "kpi_only"
+
+# Conversations judged at the same time. Four keeps a single run inside an endpoint's per-minute
+# token quota while cutting a fifteen-conversation live run from twelve minutes to about four.
+DEFAULT_WORKERS = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +232,7 @@ class EvaluationReport:
     threshold: float
     min_coverage: int
     min_sample: int
+    max_judge_failure_pct: float
     mode: Mode
     judge_name: str
     panel: Mapping[str, str]
@@ -255,12 +261,20 @@ class EvaluationReport:
                 "threshold": self.threshold,
                 "min_coverage": self.min_coverage,
                 "min_sample": self.min_sample,
+                "max_judge_failure_pct": self.max_judge_failure_pct,
             },
             "mode": self.mode.value,
             "judge": {
                 "name": self.judge_name,
                 "families": list(self.families),
                 "panel": dict(sorted(self.panel.items())),
+                "placeholder": self.judge_name == "fake",
+                "note": (
+                    "fake judge: every metric receives the same fixed placeholder score; "
+                    "this is a pipeline check, not an evaluation"
+                    if self.judge_name == "fake"
+                    else None
+                ),
             },
             "sample_size": self.sample_size,
             "pii_counts": dict(sorted(self.pii_counts.items())),
@@ -308,6 +322,47 @@ class EvaluationReport:
         }
 
 
+def _judgement_digest(conversations: Sequence[ConversationResult]) -> str:
+    """A stable digest of what the judges actually said.
+
+    A model judge is not deterministic: the same input can be scored differently on a second run.
+    The ledger treats `run_key` as the identity of a run and returns the stored row for an existing
+    key, so a key built from configuration and input alone would silently discard the second,
+    different judgement. Including the findings makes "identical run" mean identical result.
+    """
+    payload = [
+        {
+            "conversation_id": conversation.conversation_id,
+            "score": conversation.score,
+            "findings": [
+                {
+                    "metric_id": finding.metric_id,
+                    "raw": finding.raw,
+                    "confidence": finding.confidence,
+                    "rationale": finding.rationale,
+                    "source": finding.source,
+                    "verified": finding.evidence_verified,
+                    "citations": [
+                        {"turn": item.turn, "quote": item.quote, "verified": item.verified}
+                        for item in finding.citations
+                    ],
+                }
+                for finding in conversation.findings
+            ],
+            "rejected": [
+                {"metric_id": finding.metric_id, "raw": finding.raw, "source": finding.source}
+                for finding in conversation.rejected
+            ],
+            "not_assessable": [
+                {"metric_id": missing.metric_id, "reason": missing.reason}
+                for missing in conversation.not_assessable
+            ],
+        }
+        for conversation in conversations
+    ]
+    return content_hash({"results": payload})
+
+
 def _run_key(
     *,
     profile: Profile,
@@ -316,6 +371,7 @@ def _run_key(
     panel: Mapping[str, str],
     conversations: Sequence[Conversation],
     usage: ProviderUsage | None = None,
+    judgement: str | None = None,
 ) -> str:
     judge: dict[str, object] = {"name": judge_name, "panel": dict(sorted(panel.items()))}
     if usage is not None:
@@ -330,12 +386,15 @@ def _run_key(
             "threshold": profile.threshold,
             "min_coverage": profile.min_coverage,
             "min_sample": profile.min_sample,
+            "max_judge_failure_pct": profile.max_judge_failure_pct,
             "metrics": list(profile.metrics),
         },
         "rubrics": rubrics.version_hash,
         "judge": judge,
         "conversations": [conversation_hash(item) for item in conversations],
     }
+    if judgement is not None:
+        payload["judgement"] = judgement
     return content_hash(payload)
 
 
@@ -588,17 +647,24 @@ def evaluate(
     panel: Mapping[str, Judge] | None = None,
     mode: Mode = Mode.PASSIVE,
     created_at: datetime | None = None,
+    workers: int = DEFAULT_WORKERS,
 ) -> EvaluationReport:
     """Evaluate conversations and return a complete report.
 
+    Conversations are judged up to `workers` at a time; the report is assembled in input order, so
+    the same input and the same judge output produce the same report whatever the concurrency.
+
     Raises:
-        ValueError: for an empty sample, or a mode this build does not implement.
+        ValueError: for an empty sample, a worker count below one, or a mode this build does not
+            implement.
         JudgeError: when the panel cannot be built (unknown judge, missing rubric or provider).
     """
     if not conversations:
         raise ValueError("no conversations to evaluate")
     if mode is not Mode.PASSIVE:
         raise ValueError("only passive evaluation is implemented in this build")
+    if workers < 1:
+        raise ValueError(f"workers must be at least 1, got {workers}")
 
     # Snapshot before the first call so a calibration that reuses one provider still reports this
     # run's tokens and latency, not the cumulative total.
@@ -628,6 +694,7 @@ def evaluate(
         rubrics=rubrics,
         judge_name=judge_name,
         provider=provider,
+        skip_without_context=provider is not None,
     )
     required = set(grouped)
     provided = set(active_panel)
@@ -648,17 +715,35 @@ def evaluate(
     failures: list[JudgeFailure] = []
     calls: list[JudgeCall] = []
     pii_counts: dict[str, int] = {}
-    for conversation in conversations:
-        masked = mask(conversation)
+
+    # Masking is cheap and pure, so it happens once, in input order, on this thread. Only the judge
+    # calls are worth a worker: they are network-bound and each one takes seconds.
+    prepared = [(conversation, mask(conversation)) for conversation in conversations]
+    for _, masked in prepared:
         for entity, count in masked.counts.items():
             pii_counts[entity] = pii_counts.get(entity, 0) + count
-        result, conversation_failures, conversation_calls = _evaluate_conversation(
+
+    def judge_one(
+        pair: tuple[Conversation, MaskedConversation],
+    ) -> tuple[ConversationResult, tuple[JudgeFailure, ...], tuple[JudgeCall, ...]]:
+        conversation, masked = pair
+        return _evaluate_conversation(
             conversation=conversation,
             masked=masked,
             catalogue=catalogue,
             applicable_ids=routing.applicable_ids,
             panel=active_panel,
         )
+
+    if workers > 1 and len(prepared) > 1:
+        with ThreadPoolExecutor(max_workers=min(workers, len(prepared))) as pool:
+            # `map` yields results in input order however the workers interleave, so the report of a
+            # concurrent run is identical to the serial one.
+            completed = list(pool.map(judge_one, prepared))
+    else:
+        completed = [judge_one(pair) for pair in prepared]
+
+    for result, conversation_failures, conversation_calls in completed:
         results.append(result)
         failures.extend(conversation_failures)
         calls.extend(conversation_calls)
@@ -691,6 +776,7 @@ def evaluate(
         for finding in conversation.findings
         if finding.confirmed_critical
     )
+    call_summary = JudgeCallSummary.from_calls(calls)
     verdict = decide(
         overall=scores.overall,
         coverage_pct=scores.coverage_pct,
@@ -699,6 +785,9 @@ def evaluate(
         threshold=profile.threshold,
         min_coverage=profile.min_coverage,
         min_sample=profile.min_sample,
+        judge_failures=call_summary.provider + call_summary.invalid,
+        judge_calls=call_summary.total,
+        max_judge_failure_pct=profile.max_judge_failure_pct,
     )
 
     judge_usage = (
@@ -715,6 +804,7 @@ def evaluate(
             panel=panel_names,
             conversations=conversations,
             usage=judge_usage,
+            judgement=_judgement_digest(results),
         ),
         created_at=(created_at or datetime.now(UTC)).isoformat(timespec="seconds"),
         profile_id=profile.id,
@@ -723,6 +813,7 @@ def evaluate(
         threshold=profile.threshold,
         min_coverage=profile.min_coverage,
         min_sample=profile.min_sample,
+        max_judge_failure_pct=profile.max_judge_failure_pct,
         mode=mode,
         judge_name=judge_name,
         panel=panel_names,
@@ -738,13 +829,14 @@ def evaluate(
         judge_errors=tuple(
             dict.fromkeys(sorted(failures, key=lambda item: (item.metric_id, item.reason)))
         ),
-        judge_calls=JudgeCallSummary.from_calls(calls),
+        judge_calls=call_summary,
         evidence=evidence,
         judge_usage=judge_usage,
     )
 
 
 __all__ = [
+    "DEFAULT_WORKERS",
     "KPI_ONLY",
     "NOT_ASSESSABLE",
     "SCORED",

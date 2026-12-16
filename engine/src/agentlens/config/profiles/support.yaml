@@ -5,6 +5,9 @@ description: IT, HR and customer support assistants.
 threshold: 75
 min_coverage: 70
 min_sample: 30
+# A run whose judge calls fail beyond this share is INCONCLUSIVE: a dimension can still look
+# covered while a third of its metrics were never scored (see verdict.decide).
+max_judge_failure_pct: 5
 metrics:
   - BO-01
   - BO-02

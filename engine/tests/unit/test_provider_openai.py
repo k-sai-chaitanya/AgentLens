@@ -360,3 +360,40 @@ def test_provider_from_env_builds_a_provider(monkeypatch: pytest.MonkeyPatch) ->
 
     assert provider.name == "llm"
     assert provider.usage().deployment == "judge-1"
+
+
+def test_concurrent_calls_are_all_counted_and_all_logged(tmp_path: Path) -> None:
+    """A shared provider is used by every worker of a concurrent run; no call may go missing."""
+
+    import threading
+
+    log = tmp_path / "calls" / "judge.jsonl"
+    provider = _provider(
+        lambda request: httpx.Response(200, json=_completion()),
+        AGENTLENS_MODEL_CALL_LOG=str(log),
+    )
+    calls_per_thread = 5
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            for _ in range(calls_per_thread):
+                provider.complete(system="s", prompt="p")
+        except BaseException as exc:  # a thread cannot fail the test by itself
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors, errors
+    expected = len(threads) * calls_per_thread
+    usage = provider.usage()
+    assert usage.calls == expected
+    assert usage.attempts == expected
+    assert usage.failures == 0
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == expected
+    assert all(record["prompt_hash"] and record["outcome"] == "ok" for record in records)

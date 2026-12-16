@@ -43,9 +43,25 @@ try {
 
     if ($Live) {
         Write-Host "== live judge: $File =="
-        & $cli evaluate $File --judge llm --out "reports\live-check.json"
+        $out = "reports\live-check.json"
+        & $cli evaluate $File --judge llm --out $out
         $code = $LASTEXITCODE
         Write-Host "exit $code (0 pass, 1 fail, 2 error, 4 inconclusive)"
+
+        # Exit 0 and 4 both look fine to a caller, so the report itself decides whether the model
+        # actually judged: a fake judge or a rejected run must not pass this check.
+        if (-not (Test-Path -LiteralPath $out)) { throw "the live run wrote no report at $out" }
+        $report = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+        $calls = $report.judge_calls
+        $failed = [int]$calls.invalid + [int]$calls.provider
+        Write-Host ("judge {0} | calls {1} ok {2} failed {3} | evidence {4}/{5}" -f `
+            $report.judge.name, $calls.total, $calls.ok, $failed, $report.evidence.valid, $report.evidence.total)
+        if ($report.judge.placeholder -or $report.judge.name -eq "fake") {
+            throw "the run used the fake judge, not the model"
+        }
+        if ($failed -gt 0) { throw "$failed judge calls failed; see judge_errors in $out" }
+        if ($code -eq 2) { throw "the live judge could not run: see the message above" }
+        Write-Host "live judge ok"
     }
 } finally {
     Pop-Location

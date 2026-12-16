@@ -183,6 +183,12 @@ code,kbd{font-family:var(--mono);font-size:12px;background:rgba(7,30,32,.55);bor
 .checklist{list-style:none;display:grid;gap:8px}
 .checklist li{display:flex;gap:9px;align-items:flex-start;font-size:12.5px;color:var(--mut)}
 .checklist .i{width:15px;height:15px;color:var(--ok);margin-top:2px}
+.profiles-check li label{display:flex;gap:9px;align-items:center;font-size:12.5px;color:var(--mint);cursor:pointer}
+.profiles-check input{accent-color:var(--amber);width:15px;height:15px;flex:none}
+.model-test{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.model-test .hint{flex:1;min-width:160px;margin:0;overflow-wrap:anywhere}
+.developer-toggle{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:11.5px;color:var(--mut);cursor:pointer}
+.developer-toggle input{accent-color:var(--amber);width:13px;height:13px;flex:none}
 
 /* ---------- empty ---------- */
 .empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:46px 24px}
