@@ -118,7 +118,7 @@ const shortId = (id) => String(id ?? '').replace(/^run-/, '');
 const evidenceHref = (runId, conversationId, turn) =>
   `#/runs/${encodeURIComponent(runId)}/c/${encodeURIComponent(conversationId)}` +
   (turn === undefined || turn === null ? '' : `?turn=${encodeURIComponent(turn)}`);
-const judgeLabel = (judge) => (judge === 'llm' ? 'Live model' : judge === 'fake' ? 'Pipeline check' : String(judge ?? '—'));
+const judgeLabel = (judge) => (judge === 'llm' ? 'Live model' : judge === 'nlp' ? 'Local NLP judge' : judge === 'fake' ? 'Pipeline check' : String(judge ?? '—'));
 const sourceLabel = (source) => (source === 'sample' ? 'Sample dataset' : source === 'paste' ? 'Pasted text' : source === 'upload' ? 'Uploaded file' : source === 'platform' ? 'Platform pull' : source === 'stored' ? 'Restored from ledger' : String(source ?? '—'));
 
 function agentOf(id) {
@@ -723,7 +723,7 @@ function viewHow() {
         <li><span class="n">02</span><div><b>Source</b><span>Upload any workbook, PDF, document or transcript export, or paste text. Platform conversation pull is coming in the next version; audio is refused until an ASR deployment is configured.</span></div></li>
         <li><span class="n">03</span><div><b>Mask</b><span>PII is replaced before any model call, in the conversations and in the attached context; the masked copy is what the judges read.</span></div></li>
         <li><span class="n">04</span><div><b>Route</b><span>Metrics are selected by what the source actually supports. Missing metadata is “not assessable”, never guessed — and named in the report.</span></div></li>
-        <li><span class="n">05</span><div><b>Judge</b><span>Code checks run first; LLM judges score the remaining families against the rubric, reading the brief as background. You can tick metrics off or weight a metric inside its dimension before the run.</span></div></li>
+        <li><span class="n">05</span><div><b>Judge</b><span>Code checks run first; LLM judges score the remaining families against the rubric, reading the brief as background — or the local NLP judge scores them offline from lexical and structural signals when no endpoint is configured. You can tick metrics off or weight a metric inside its dimension before the run.</span></div></li>
         <li><span class="n">06</span><div><b>Verify &amp; score</b><span>Every citation is matched mechanically to a turn. Code computes dimension scores, overall score, coverage and verdict. The model never writes a number.</span></div></li>
       </ol>
     </section>
@@ -742,6 +742,7 @@ function viewHow() {
         <h2>What you get</h2>
         <ul class="facts">
           <li>One fixed industry benchmark: every MVP metric across five weighted dimensions, plus the always-on safety baseline</li>
+          <li>A local NLP judge fallback: deterministic text analysis grounded in the conversation, with cited turns, when no live model endpoint is configured</li>
           <li>Scores, coverage and verdict computed in code, never by the model</li>
           <li>A verified quote behind every scored finding</li>
           <li>A Recommendation tab: the rubric anchor above each score, the judge’s rationale and the cited turns</li>
@@ -1201,6 +1202,7 @@ function reviewSection() {
   }
   const configured = !!(state.config && state.config.configured);
   const live = form.judge === 'llm';
+  const nlp = form.judge === 'nlp';
   const profile = benchmarkProfile() || profileOf(form.profile);
   const scope = preview.scope || [];
   const chosen = scope.filter((item) => item.in_profile || item.baseline);
@@ -1226,7 +1228,7 @@ function reviewSection() {
       <div class="plan-line"><span>Metrics</span><b>${form.metricIds.length} selected + baseline · ${scored} scored · ${skipped} not assessable</b></div>
       ${activeCustom.length ? `<div class="plan-line"><span>Custom metrics</span><b>${activeCustom.map((item) => `${esc(item.name)} (${esc(item.dimension)})`).join(' · ')}</b></div>` : ''}
       <div class="plan-line"><span>Weights</span><b>${changed.length ? esc(changed.join(', ')) : 'All metrics weigh 1.0'}</b></div>
-      <div class="plan-line"><span>Judge</span><b>${live ? `Live model · ${esc(state.config.deployment)}` : 'Pipeline check (fake) — placeholder scores'}</b></div>
+      <div class="plan-line"><span>Judge</span><b>${live ? `Live model · ${esc(state.config.deployment)}` : nlp ? 'Local NLP judge — deterministic text analysis, no model call' : 'Pipeline check (fake) — placeholder scores'}</b></div>
       <div class="plan-line"><span>Budget</span><b>${live ? `${calls} model call${calls === 1 ? '' : 's'} · about ${minutes} min` : 'No model calls'}</b></div>
       <div class="plan-line"><span>Safeguards</span><b>PII masked · evidence verified · score computed in code</b></div>
     </div>
@@ -1236,7 +1238,7 @@ function reviewSection() {
         <div class="seg" role="group" aria-label="Judge">
           <button type="button" class="${live ? 'on' : ''}" data-set="judge" data-value="llm" ${configured ? '' : 'disabled'}>Live model</button>
         </div>
-        <label class="developer-toggle"><input type="checkbox" id="developerMode" ${form.developer ? 'checked' : ''}> Developer: pipeline check (fake judge)</label>
+        <label class="developer-toggle"><input type="checkbox" id="developerMode" ${form.developer ? 'checked' : ''}> Developer: local NLP judge (no model call)</label>
         <div class="model-test">
           <button class="btn ghost sm" type="button" id="testModel">Test model</button>
           ${state.modelTest && state.modelTest.pending ? '<span class="hint">Testing...</span>' : ''}
@@ -1244,9 +1246,10 @@ function reviewSection() {
         </div>
       </div>
     </div>
-    ${!live ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge gives every metric the same fixed placeholder score; a number like 75.8 says nothing about your data. Use Live model for findings that mean something.</div></div>` : ''}
-    ${live && !configured ? `<div class="bn bad">${icon('alert')}<div>The live model is not configured on the server. Configure the endpoint, or switch on the developer pipeline check to test the flow without it.</div></div>` : ''}
-    ${live && form.liveTestFailed ? `<div class="bn bad">${icon('alert')}<div>The last model test failed. Fix the endpoint before starting, or use the developer pipeline check.</div></div>` : ''}
+    ${!live && nlp ? `<div class="bn warn">${icon('spark')}<div><b>Local NLP judge, not the live model.</b> Scores come from deterministic text analysis of these conversations — marker phrases, keyword overlap, tone, structure and sentiment — so the results are grounded in the file you provided and every finding cites its turn. The live model reads nuance better; switch to it when the endpoint is configured.</div></div>` : ''}
+    ${!live && !nlp ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge gives every metric the same fixed placeholder score; a number like 75.8 says nothing about your data. Use Live model or the local NLP judge for findings that mean something.</div></div>` : ''}
+    ${live && !configured ? `<div class="bn bad">${icon('alert')}<div>The live model is not configured on the server. Switch on the local NLP judge to run without a model, or configure the endpoint.</div></div>` : ''}
+    ${live && form.liveTestFailed ? `<div class="bn bad">${icon('alert')}<div>The last model test failed. Fix the endpoint before starting, or switch on the local NLP judge.</div></div>` : ''}
     <div class="sec-foot">
       <button class="btn ghost" type="button" id="reviewBack">${icon('back')} Back to metrics</button>
       <button class="btn" type="button" id="startRun" ${canStart() ? '' : 'disabled'}>Start evaluation ${icon('arrow')}</button>
@@ -1942,7 +1945,7 @@ function bindEvaluate() {
   if (developerMode) {
     developerMode.addEventListener('change', () => {
       form.developer = developerMode.checked;
-      form.judge = developerMode.checked ? 'fake' : 'llm';
+      form.judge = developerMode.checked ? 'nlp' : 'llm';
       form.liveTestFailed = false;
       render();
     });
@@ -2124,7 +2127,7 @@ function runHeader(summary) {
     </div>
     <header class="page-head">
       <div>
-        <span class="eyebrow">${esc(profileLabel(summary.profile))} · ${esc(judgeLabel(summary.judge))} judge</span>
+        <span class="eyebrow">${esc(profileLabel(summary.profile))} · ${esc(judgeLabel(summary.judge))}</span>
         <h1>Run ${esc(shortId(summary.id))}</h1>
         <p class="sub">${esc(when(summary.created_at))} · ${esc(sourceLabel(summary.source))}${summary.agent ? ` · ${esc(summary.agent.name)} v${esc(summary.agent.version)}` : ''} · ${summary.sample_size} conversation${summary.sample_size === 1 ? '' : 's'}${summary.seeded ? ' · seeded from a recorded live run' : ''}${summary.persisted ? ' · saved to the ledger' : ''}${summary.persist_error ? ` · not saved: ${esc(summary.persist_error)}` : ''}</p>
       </div>
@@ -2136,7 +2139,8 @@ function runHeader(summary) {
       </div>
     </header>
     ${summary.purpose || summary.context ? `<div class="purpose-banner"><span class="eyebrow">Brief</span>${summary.purpose ? `<p>${esc(summary.purpose)}</p>` : ''}${summary.context ? `<p class="note">Context file: ${esc(summary.context.name || 'context')} · ${int(summary.context.chars)} characters, masked</p>` : ''}</div>` : ''}
-    ${summary.judge === 'fake' ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge gives every metric the same fixed placeholder score. A number like 75.8 says nothing about your data; choose Live model for findings that mean something.</div></div>` : ''}`;
+    ${summary.judge === 'fake' ? `<div class="bn warn">${icon('alert')}<div><b>Pipeline check, not an evaluation.</b> The fake judge gives every metric the same fixed placeholder score. A number like 75.8 says nothing about your data; choose Live model or the local NLP judge for findings that mean something.</div></div>` : ''}
+    ${summary.judge === 'nlp' ? `<div class="bn warn">${icon('spark')}<div><b>Local NLP judge.</b> This run was scored by deterministic text analysis of the conversations, not the live model. Every finding cites the turn it was derived from; use the live model when nuance matters.</div></div>` : ''}`;
 }
 
 function disclaimerPanel(notAssessable, adviceMap) {
@@ -2260,7 +2264,7 @@ function scorecardTab(route, summary, report, conversations, allRuns, recommenda
     <section class="panel">
       <div class="panel-head">
         <div><h2>Run ledger</h2><p>What the run called, and what it cost.</p></div>
-        <span class="pill ${usage ? 'amber' : 'muted'}">${usage ? 'model-backed' : 'pipeline check'}</span>
+        <span class="pill ${usage ? 'amber' : 'muted'}">${usage ? 'model-backed' : summary.judge === 'nlp' ? 'local NLP judge' : 'pipeline check'}</span>
       </div>
       ${usage ? `
         <div class="usage-grid">
@@ -2270,7 +2274,7 @@ function scorecardTab(route, summary, report, conversations, allRuns, recommenda
           <div><dt>Tokens</dt><dd>${usage.prompt_tokens} in · ${usage.completion_tokens} out</dd></div>
           <div><dt>Latency</dt><dd>${(Number(usage.latency_ms || 0) / 1000).toFixed(1)} s</dd></div>
           <div><dt>Estimated cost</dt><dd>${usage.estimated_cost_usd == null ? 'prices not configured' : `$${num(usage.estimated_cost_usd, 4)}`}</dd></div>
-        </div>` : '<p class="note">The pipeline check runs in-process. There are no model calls, tokens or cost to report, and the scores are placeholders.</p>'}
+        </div>` : (summary.judge === 'nlp' ? '<p class="note">The local NLP judge runs in-process with deterministic text analysis. There are no model calls, tokens or cost to report; findings cite the conversation turns they were derived from.</p>' : '<p class="note">The pipeline check runs in-process. There are no model calls, tokens or cost to report, and the scores are placeholders.</p>')}
       <div class="run-foot">
         <span>run key <code>${esc(report.run_key || '—')}</code></span>
         <span>${esc(report.mode || 'passive')} mode${report.profile && report.profile.version ? ` · profile v${esc(report.profile.version)}` : ''}</span>
@@ -2483,10 +2487,12 @@ function progressPanel(run) {
   const expected = Number(run.expected_calls || 0);
   const made = Number(run.calls_made || 0);
   const pipelineCheck = run.judge === 'fake';
+  const nlpJudge = run.judge === 'nlp';
+  const localJudge = pipelineCheck || nlpJudge;
   const pct = expected ? Math.min(96, Math.round((made / expected) * 100)) : 8;
   return `<div class="agent-top"><a class="back" href="#/runs">${icon('back')} History</a>${topActions()}</div>
     <header class="page-head">
-      <div><span class="eyebrow">${esc(profileLabel(run.profile))} · ${esc(judgeLabel(run.judge))} judge</span><h1>Run ${esc(shortId(run.id))}</h1>
+      <div><span class="eyebrow">${esc(profileLabel(run.profile))} · ${esc(judgeLabel(run.judge))}</span><h1>Run ${esc(shortId(run.id))}</h1>
         <p class="sub">Started ${esc(when(run.created_at))} · ${run.sample_size || '…'} conversation${run.sample_size === 1 ? '' : 's'} · ${esc(sourceLabel(run.source))}${run.agent ? ` · ${esc(run.agent.name)} v${esc(run.agent.version)}` : ''}</p>
       </div>
       <div class="head-actions"><span class="pill amber"><span class="d"></span>${esc(run.status)}</span></div>
@@ -2494,11 +2500,11 @@ function progressPanel(run) {
     <section class="panel progress-panel">
       <div class="progress-head">
         <span class="spinner" aria-hidden="true"></span>
-        <div><h2>Evaluating</h2><p>${pipelineCheck ? 'Pipeline check: the fake judge runs in-process; scores are placeholders.' : 'The live judge scores each family for several conversations at once.'}</p></div>
+        <div><h2>Evaluating</h2><p>${pipelineCheck ? 'Pipeline check: the fake judge runs in-process; scores are placeholders.' : nlpJudge ? 'Local NLP judge: analysing the conversation text in-process; no model calls.' : 'The live judge scores each family for several conversations at once.'}</p></div>
         <span class="pill">${elapsed(run.created_at)}s</span>
       </div>
-      <div class="progress ${pipelineCheck ? 'indeterminate' : ''}"><i style="width:${pct}%"></i></div>
-      <div class="progress-meta"><span>${pipelineCheck ? 'No model calls' : `${made} of ${expected} judge calls`}</span><span>${run.sample_size ? `${run.sample_size} conversations` : 'loading source'}</span></div>
+      <div class="progress ${localJudge ? 'indeterminate' : ''}"><i style="width:${pct}%"></i></div>
+      <div class="progress-meta"><span>${localJudge ? 'No model calls' : `${made} of ${expected} judge calls`}</span><span>${run.sample_size ? `${run.sample_size} conversations` : 'loading source'}</span></div>
       <p class="progress-foot">This page refreshes every 1.8 seconds. A four-conversation live run takes roughly two minutes; one conversation takes about forty seconds.</p>
     </section>`;
 }
@@ -2833,8 +2839,8 @@ function freshForm() {
     customMetrics: [],
     customSeq: 0,
     weights: {},
-    judge: 'llm',
-    developer: false,
+    judge: state.config && state.config.configured ? 'llm' : 'nlp',
+    developer: !(state.config && state.config.configured),
     liveTestFailed: false,
   };
 }

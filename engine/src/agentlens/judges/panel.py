@@ -10,8 +10,9 @@ from agentlens.ingest.mask import MaskedConversation
 from agentlens.judges.base import Finding, Judge, JudgeError, ModelProvider
 from agentlens.judges.fake import FakeJudge
 from agentlens.judges.llm import LLMJudge
+from agentlens.judges.nlp import NLPJudge
 
-JUDGE_NAMES: tuple[str, ...] = ("fake", "llm")
+JUDGE_NAMES: tuple[str, ...] = ("fake", "nlp", "llm")
 
 MISSING_CONTEXT = "no retrieved context in this conversation"
 
@@ -71,11 +72,18 @@ def build_panel(
         judge: Judge
         if judge_name == "fake":
             judge = FakeJudge(family=family, metrics=metrics)
+        elif judge_name == "nlp":
+            judge = NLPJudge(
+                family=family,
+                metrics=metrics,
+                rubrics=rubrics,
+                brief=brief,
+            )
         else:
             if provider is None:
                 raise JudgeError(
                     "the llm judge needs a model provider; this build has no endpoint configured. "
-                    "Use --judge fake to exercise the pipeline."
+                    "Use --judge fake or --judge nlp to run without a model."
                 )
             judge = LLMJudge(
                 family=family,

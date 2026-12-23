@@ -283,7 +283,12 @@ class EvaluationReport:
                     "fake judge: every metric receives the same fixed placeholder score; "
                     "this is a pipeline check, not an evaluation"
                     if self.judge_name == "fake"
-                    else None
+                    else (
+                        "local NLP judge: deterministic text analysis of the conversation, no "
+                        "model call; grounded in the transcript but less nuanced than the live model"
+                        if self.judge_name == "nlp"
+                        else None
+                    )
                 ),
             },
             "sample_size": self.sample_size,

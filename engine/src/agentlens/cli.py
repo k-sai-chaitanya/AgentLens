@@ -128,7 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--judge",
         choices=list(JUDGE_NAMES),
         default="fake",
-        help="judge panel: fake (no model) or llm (needs a configured provider)",
+        help=(
+            "judge panel: fake (constant placeholder), nlp (local text analysis, no model) "
+            "or llm (needs a configured provider)"
+        ),
     )
     evaluate_parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     evaluate_parser.add_argument("--out", type=Path, help="write the full report to this JSON file")
@@ -150,7 +153,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--judge",
         choices=list(JUDGE_NAMES),
         default="fake",
-        help="judge panel: fake (no model) or llm (needs a configured provider)",
+        help=(
+            "judge panel: fake (constant placeholder), nlp (local text analysis, no model) "
+            "or llm (needs a configured provider)"
+        ),
     )
     calibrate_parser.add_argument(
         "--runs",
@@ -334,8 +340,8 @@ def _exit_code(verdict: Verdict) -> int:
 
 
 def _provider_for(judge_name: str) -> ModelProvider | None:
-    """Build the configured provider for `--judge llm`, or nothing for the fake judge."""
-    if judge_name == "fake":
+    """Build the configured provider for `--judge llm`, or nothing for the local judges."""
+    if judge_name in {"fake", "nlp"}:
         return None
     return provider_from_env()
 

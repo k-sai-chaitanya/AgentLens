@@ -58,7 +58,7 @@ class EvaluationRequest(BaseModel):
     """A run over pasted text, the packaged sample, or an upload already parsed by `/v1/uploads`."""
 
     profile: str = "support"
-    judge: Literal["fake", "llm"] = "fake"
+    judge: Literal["fake", "llm", "nlp"] = "fake"
     source: Literal["paste", "sample", "upload"] = "paste"
     text: str | None = Field(default=None, max_length=10_000_000)
     upload_id: str | None = Field(default=None, max_length=80)

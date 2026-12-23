@@ -766,3 +766,31 @@ def test_user_defined_metrics_are_validated_before_a_run() -> None:
     assert bad_dimension.status_code == 422
     assert bad_preview.status_code == 400
     assert "prefix" in bad_preview.json()["detail"]
+
+
+# ------------------------------------------------------------------ local NLP judge
+
+
+def test_evaluation_accepts_the_local_nlp_judge_without_a_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _no_model() -> None:
+        raise ConfigurationError("judge=nlp must not need a model endpoint")
+
+    monkeypatch.setattr("agentlens.api.app.provider_from_env", _no_model)
+
+    response = CLIENT.post(
+        "/api/evaluations",
+        json={"source": "sample", "judge": "nlp", "max_conversations": 2, "profile": "benchmark"},
+    )
+
+    assert response.status_code == 202
+    summary = _wait_for(response.json()["id"])
+    assert summary["status"] == "done", summary.get("error")
+    assert summary["judge"] == "nlp"
+    report = CLIENT.get(f"/api/evaluations/{summary['id']}/report").json()
+    assert report["judge"]["name"] == "nlp"
+    assert report["judge"]["placeholder"] is False
+    assert report["judge_usage"] is None
+    scored = [item for item in report["metrics"] if item["status"] == "scored"]
+    assert scored and len({item["score"] for item in scored}) > 1

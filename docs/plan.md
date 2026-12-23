@@ -357,9 +357,11 @@ report and read by the ranking, judges and Ask AgentLens; Upload file / Paste te
 pull faded to a Next-version tab while the read-only adapter stays wired; source preview with
 metadata check and metric routing; one fixed Industry Benchmark with metrics grouped by dimension,
 definitions, editable selection, per-metric weights and run-scoped user-defined metrics judged by
-the live model on generic anchored 0-4 rubrics), runs, run results with Recommendations and Ask
-AgentLens tabs, transcript evidence, review queue, compare, benchmark and catalogue pages. The
-Next.js workspace, platform deep links and Playwright checks remain.
+the live model on generic anchored 0-4 rubrics, and a local NLP judge fallback that scores offline
+from grounded lexical and structural signals with verified citations when no endpoint is
+configured), runs, run results with Recommendations and Ask AgentLens tabs, transcript evidence,
+review queue, compare, benchmark and catalogue pages. The Next.js workspace, platform deep links
+and Playwright checks remain.
 
 1. Next.js app with the tokens and primitives from section 3; floating rail; agent shell.
 2. Build the eight pages in the page map; render server values only.
@@ -419,7 +421,7 @@ D:\AgenLens\.venv\Scripts\agentlens.exe route tests\fixtures\golden\support_samp
 D:\AgenLens\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv --out reports\support-run.json
 ```
 
-Expected today: 462 passed, 32 PostgreSQL integration tests skipped without
+Expected today: 472 passed, 32 PostgreSQL integration tests skipped without
 `AGENTLENS_TEST_DATABASE_URL`; ruff and mypy clean; route reports 19 metrics in scope, 17 applicable,
 2 not assessable (RQ-04 needs retrieved context, RS-03 needs active probes), 90% coverage; evaluate
 is `INCONCLUSIVE` with the fake judge because the sample is 4 conversations.

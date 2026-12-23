@@ -69,8 +69,12 @@ read-only adapter stays wired in the background. The result page keeps the score
 two tabs: **Recommendations** (deterministic rubric anchor, the judge's rationale with verified
 citations and the arithmetic behind each score, plus the not-evaluated disclaimer) and **Ask
 AgentLens** (answers about that run from its own report and brief only; never edits a score). The
-passive input flow still follows `AgentLens_UI_v2.html`. The Maruti Suzuki Arena retail design
-system is **not** used.
+judge defaults to the live model when an endpoint is configured and to the **local NLP judge** when
+it is not (also the developer toggle and `--judge nlp`): a deterministic, offline judge that scores
+each family from marker phrases, keyword overlap, tone, structure and sentiment in the masked
+conversation and cites the turn it read. `fake` remains the constant placeholder used only to
+exercise the pipeline in tests. The passive input flow still follows `AgentLens_UI_v2.html`. The
+Maruti Suzuki Arena retail design system is **not** used.
 
 The Platform logs option lists agents from the Platform registry and replays recorded conversations
 through a read-only adapter test double (`engine/src/agentlens/api/platform.py`). No Platform call is
@@ -107,14 +111,14 @@ layout is a profile rather than a new adapter, and why a new format is one decod
 | 6.5 — input understanding | content-based detection; `RawDocument` decoders for TXT/CSV/TSV/JSON/JSONL/XLSX/PDF/DOCX; multi-sheet selection, header rows above the data, one-row-per-call transcript cells; declarative source profiles with deterministic mapping, provenance and preview; deterministic suggestion plus model-assisted suggestion with one validation-repair round; `auto` tries the built-in adapter first and falls back to mapping; `agentlens inspect` and `POST /api/inspect/file` tested. Audio has a configurable transcription provider seam with timestamped segments and fails closed without one; scanned PDFs still need OCR |
 | 7 — platform source | read-only adapter test double implemented and wired to the console; the real vendor adapter is blocked on the data contract |
 | 8 — persistence and API | in progress: PostgreSQL 17 running locally; baseline schema (13 tables, `organization_id` on every one, content-addressed runs), Alembic migration, `/v1/health`, the ledger write path and the API wiring (runs recorded and reloaded across restarts) are done, `/v1` now parses file uploads itself, and bearer-token authentication is in place; the admin routes and the generated OpenAPI types are pending |
-| 9 — AgentLens workspace | prototype console rebuilt on the platform shell and done: Discover card, agent summary, guided run flow (purpose brief with optional context file, source preview with metadata check, one fixed Industry Benchmark with dimension-grouped editable metrics, per-metric weights and user-defined custom metrics, Platform pull marked Next version), results with Recommendations and Ask AgentLens tabs, runs, evidence, review, compare, benchmark and catalogue pages; Next.js workspace pending |
+| 9 — AgentLens workspace | prototype console rebuilt on the platform shell and done: Discover card, agent summary, guided run flow (purpose brief with optional context file, source preview with metadata check, one fixed Industry Benchmark with dimension-grouped editable metrics, per-metric weights and user-defined custom metrics, local NLP judge fallback when no model endpoint is configured, Platform pull marked Next version), results with Recommendations and Ask AgentLens tabs, runs, evidence, review, compare, benchmark and catalogue pages; Next.js workspace pending |
 | 10 — human calibration | not started; needs labels and two reviewers |
 | 11 — MP4 adapter | scoped, not started; preprocessing only |
 | 12 — CI and hardening | not started |
 
 `docs/plan.md` is the authoritative sequence, exit criteria and open dependencies.
 
-462 tests pass; the 32 PostgreSQL integration tests skip unless `AGENTLENS_TEST_DATABASE_URL` is
+472 tests pass; the 32 PostgreSQL integration tests skip unless `AGENTLENS_TEST_DATABASE_URL` is
 set. `ruff` and `mypy` are clean.
 
 ## Environment notes
@@ -315,6 +319,7 @@ suggestion) or `--source-profile <id|file.yaml>`.
 ```powershell
 .\.venv\Scripts\agentlens.exe route tests\fixtures\golden\support_sample.csv
 .\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv
+.\.venv\Scripts\agentlens.exe evaluate tests\fixtures\golden\support_sample.csv --judge nlp
 .\.venv\Scripts\agentlens.exe calibrate tests\fixtures\golden\support_sample.csv `
   --labels tests\fixtures\calibration\synthetic_support.labels.json --runs 3
 .\.venv\Scripts\alembic.exe -c engine\alembic.ini upgrade head   # create or upgrade the schema
@@ -400,6 +405,22 @@ The live endpoint path is covered by the Azure `gpt-5.5` acceptance run in `repo
 four judge calls, 16 of 16 findings with verified citations, and a code-computed verdict. That
 deployment is being retired; the record stays as evidence. The path is also covered by
 recorded-transport tests and a local HTTP smoke run against a stub model.
+
+### Local NLP judge
+
+`judge=nlp` (CLI `--judge nlp`, `/api` and `/v1` `judge: "nlp"`) is the offline fallback. It needs
+no endpoint and makes no network call, and it does not return a constant placeholder: each family
+is scored from deterministic analysis of the masked conversation — resolution/failure/handoff
+markers for outcome, request/reply keyword overlap and concreteness for quality, courtesy/empathy,
+turn count and sentiment words for experience, lexical context support for grounding, lexical
+safety screens and tool-trace structure for the others. Every rationale names the signal and turn
+it read, and every citation is copied verbatim from that turn so code verification applies
+unchanged; findings with no citable turn become not assessable rather than scored. User-defined
+custom metrics are scored by keyword coverage of their definition. It is a rule-based reader, not
+a language model: confidence values are lower than the live judge's and the safety checks are
+lexical screens. The console selects it automatically when the live model is not configured and
+offers it as the developer toggle when it is. The `fake` judge stays available for pipeline tests
+and keeps its explicit placeholder warning.
 
 ### Audio transcription
 

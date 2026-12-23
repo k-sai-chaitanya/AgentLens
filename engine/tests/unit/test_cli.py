@@ -497,6 +497,17 @@ def test_evaluate_concurrency_does_not_change_the_report(capsys: pytest.CaptureF
     assert serial == concurrent
 
 
+def test_evaluate_accepts_the_local_nlp_judge_without_a_provider(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["evaluate", str(GOLDEN), "--judge", "nlp", "--json", "--concurrency", "1"]) == 4
+    report = json.loads(capsys.readouterr().out)
+
+    assert report["judge"]["name"] == "nlp"
+    assert report["judge"]["placeholder"] is False
+    assert "local NLP judge" in report["judge"]["note"]
+
+
 def test_evaluate_rejects_a_zero_concurrency(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

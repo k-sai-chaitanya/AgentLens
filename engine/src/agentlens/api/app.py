@@ -115,7 +115,7 @@ class CustomMetricRequest(BaseModel):
 
 class EvaluationRequest(BaseModel):
     profile: str = "support"
-    judge: Literal["fake", "llm"] = "fake"
+    judge: Literal["fake", "llm", "nlp"] = "fake"
     source: Literal["sample", "paste", "upload", "platform"] = "sample"
     text: str | None = Field(default=None, max_length=10_000_000)
     upload_id: str | None = Field(default=None, max_length=80)
