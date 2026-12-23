@@ -2,12 +2,14 @@
 
 Rules encoded here, and nowhere else:
 
-* a dimension score is the arithmetic mean of its scored metrics;
+* a dimension score is the weighted mean of its scored metrics (each metric weighs 1.0 unless the run
+  deliberately set a different preference weight);
 * the overall score is the weighted mean of the *present* dimensions, renormalised by their weight;
 * coverage is the weight of the present dimensions over the full model weight.
 
-Weight is never moved *between* dimensions. If a dimension has no scored metric it is excluded and
-coverage drops, which is what makes two runs with different coverage visibly incomparable.
+Weight is never moved *between* dimensions — a per-metric weight only changes how much a metric
+counts inside its own dimension. If a dimension has no scored metric it is excluded and coverage
+drops, which is what makes two runs with different coverage visibly incomparable.
 """
 
 from __future__ import annotations
@@ -82,37 +84,53 @@ class ScoreResult:
         }
 
 
-def score(values: Mapping[str, float]) -> ScoreResult:
+def score(values: Mapping[str, float], *, weights: Mapping[str, float] | None = None) -> ScoreResult:
     """Aggregate metric scores (0-100) into dimension and overall scores.
 
     Args:
         values: metric identifier to score on the 0-100 scale. Only metrics that were actually
             assessed belong here; anything excluded must be absent, not zero.
+        weights: optional per-metric preference weights. A metric not named here weighs 1.0, so
+            passing no weights is the equal-weight arithmetic mean the prototype fixtures expect.
 
     Raises:
-        ValueError: for an empty input, an unknown metric prefix, or a value outside 0-100.
+        ValueError: for an empty input, an unknown metric prefix, a value outside 0-100, or a
+            weight that is not a positive finite number.
     """
     if not values:
         raise ValueError("no metric scores to aggregate")
 
-    grouped: dict[Dimension, list[tuple[str, float]]] = {}
+    grouped: dict[Dimension, list[tuple[str, float, float]]] = {}
     for metric_id, value in values.items():
         if not math.isfinite(value) or not 0.0 <= value <= 100.0:
             raise ValueError(f"score for {metric_id!r} must be between 0 and 100, got {value!r}")
-        grouped.setdefault(dimension_of(metric_id), []).append((metric_id, float(value)))
+        metric_weight = 1.0
+        if weights is not None and metric_id in weights:
+            try:
+                metric_weight = float(weights[metric_id])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"weight for {metric_id!r} must be a positive number, got {weights[metric_id]!r}"
+                ) from exc
+            if not math.isfinite(metric_weight) or metric_weight <= 0.0:
+                raise ValueError(
+                    f"weight for {metric_id!r} must be a positive number, got {weights[metric_id]!r}"
+                )
+        grouped.setdefault(dimension_of(metric_id), []).append((metric_id, float(value), metric_weight))
 
     dimensions: list[DimensionScore] = []
     weighted_total = 0.0
     present_weight = 0.0
     for dimension, entries in grouped.items():
         weight = DIMENSION_WEIGHTS[dimension]
-        mean = sum(value for _, value in entries) / len(entries)
+        total_metric_weight = sum(entry_weight for _, _, entry_weight in entries)
+        mean = sum(value * entry_weight for _, value, entry_weight in entries) / total_metric_weight
         dimensions.append(
             DimensionScore(
                 dimension=dimension,
                 score=mean,
                 weight=weight,
-                metric_ids=tuple(metric_id for metric_id, _ in entries),
+                metric_ids=tuple(metric_id for metric_id, _, _ in entries),
             )
         )
         weighted_total += mean * weight

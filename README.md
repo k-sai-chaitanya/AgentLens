@@ -17,7 +17,7 @@ findings back to the platform run/step view.
 | Uploaded TXT, CSV, TSV, JSON, JSONL, XLSX, PDF, DOCX | Dashboards and trace explorer |
 | Platform conversations pulled read-only for a bounded window and agent | OTel/Prometheus emission, self-observability |
 | MP4 voice-agent recordings through the preprocessing adapter (Phase 11, planned) | Active probes, test suites, fleet runs |
-| Deterministic checks, LLM judges, evidence verification, score/coverage/verdict | Investigator / natural-language Q&A agent |
+| Deterministic checks, LLM judges, evidence verification, score/coverage/verdict | Investigator / cross-run natural-language Q&A agent (the console's Ask AgentLens only reads one run's own report; see below) |
 | Review queue and calibration against human labels | Embeddings, semantic memory, pgvector |
 | Minimal organisation scoping, audit, versioned rubrics | Clustering and root-cause analytics (deferred) |
 
@@ -46,9 +46,31 @@ fallbacks.
 AgentLens ships as an agent in the Maruti Suzuki Agentic AI Platform: an agent card and detail page
 in the platform shell, opening the AgentLens workspace. The shell reference is
 `Maruti Suzuki Agentic AI Platform v1.2 1.html` at the repository root (deep teal, amber, Bricolage
-Grotesque/Inter, glass panels). The passive input flow (Paste / Upload file / Platform logs) follows
-`AgentLens_UI_v2.html`; the prototype console implements Sample dataset, Paste text and Platform logs.
-The Maruti Suzuki Arena retail design system is **not** used.
+Grotesque/Inter, glass panels). The prototype console follows that shell: a platform rail (Home,
+Discover, Build, Analytics, Resources, My agents) with the agent in the centre — Discover lists the
+AgentLens card, the agent page summarises it (fact cards, History, How it works) and opens the guided
+run flow.
+
+The run flow is four numbered sections: a purpose brief with an optional **Give context as a file**
+toggle (PDF, Word `.docx`, TXT or MD — extracted, masked and kept with the run, so it ranks matching
+transcripts, is read by the judges as background and grounds Ask AgentLens; evidence still comes
+from the conversation turns only); the source (Upload file — including the packaged sample through
+the same upload path — or Paste text) with a conversation preview, metadata checklist and metric
+routing from `POST /api/source/preview`; metrics grouped by dimension with their definitions,
+editable selection and per-metric weights inside each dimension, plus an **Add your own metric**
+form (name, dimension and what the judge should check) for run-scoped criteria judged by the live
+model on the same anchored 0-4 scale; then a review step that starts the run. The console runs one
+fixed **Industry Benchmark** — every MVP-tier metric across the five weighted dimensions plus the
+always-on safety baseline — instead of asking the user to pick an evaluation profile; the named
+profiles stay in the engine for the CLI and `/v1`. AgentLens evaluates any completed conversation
+the user provides, whatever its source or topic — platform conversation pull is only a future
+source, shown in the source tabs as **Next version** with an explanatory tooltip while the
+read-only adapter stays wired in the background. The result page keeps the scorecard and adds
+two tabs: **Recommendations** (deterministic rubric anchor, the judge's rationale with verified
+citations and the arithmetic behind each score, plus the not-evaluated disclaimer) and **Ask
+AgentLens** (answers about that run from its own report and brief only; never edits a score). The
+passive input flow still follows `AgentLens_UI_v2.html`. The Maruti Suzuki Arena retail design
+system is **not** used.
 
 The Platform logs option lists agents from the Platform registry and replays recorded conversations
 through a read-only adapter test double (`engine/src/agentlens/api/platform.py`). No Platform call is
@@ -85,14 +107,14 @@ layout is a profile rather than a new adapter, and why a new format is one decod
 | 6.5 — input understanding | content-based detection; `RawDocument` decoders for TXT/CSV/TSV/JSON/JSONL/XLSX/PDF/DOCX; multi-sheet selection, header rows above the data, one-row-per-call transcript cells; declarative source profiles with deterministic mapping, provenance and preview; deterministic suggestion plus model-assisted suggestion with one validation-repair round; `auto` tries the built-in adapter first and falls back to mapping; `agentlens inspect` and `POST /api/inspect/file` tested. Audio has a configurable transcription provider seam with timestamped segments and fails closed without one; scanned PDFs still need OCR |
 | 7 — platform source | read-only adapter test double implemented and wired to the console; the real vendor adapter is blocked on the data contract |
 | 8 — persistence and API | in progress: PostgreSQL 17 running locally; baseline schema (13 tables, `organization_id` on every one, content-addressed runs), Alembic migration, `/v1/health`, the ledger write path and the API wiring (runs recorded and reloaded across restarts) are done, `/v1` now parses file uploads itself, and bearer-token authentication is in place; the admin routes and the generated OpenAPI types are pending |
-| 9 — AgentLens workspace | prototype console done (overview, evaluate, runs, evidence, review, profiles); Next.js workspace pending |
+| 9 — AgentLens workspace | prototype console rebuilt on the platform shell and done: Discover card, agent summary, guided run flow (purpose brief with optional context file, source preview with metadata check, one fixed Industry Benchmark with dimension-grouped editable metrics, per-metric weights and user-defined custom metrics, Platform pull marked Next version), results with Recommendations and Ask AgentLens tabs, runs, evidence, review, compare, benchmark and catalogue pages; Next.js workspace pending |
 | 10 — human calibration | not started; needs labels and two reviewers |
 | 11 — MP4 adapter | scoped, not started; preprocessing only |
 | 12 — CI and hardening | not started |
 
 `docs/plan.md` is the authoritative sequence, exit criteria and open dependencies.
 
-408 tests pass; four PostgreSQL integration tests skip unless `AGENTLENS_TEST_DATABASE_URL` is
+462 tests pass; the 32 PostgreSQL integration tests skip unless `AGENTLENS_TEST_DATABASE_URL` is
 set. `ruff` and `mypy` are clean.
 
 ## Environment notes
@@ -229,6 +251,45 @@ skip (`/v1/reviews/{id}/skip`) instead of keeping the state in the browser proce
 
 Conversation ids come from the source (`support_sample.txt#1`, a sheet name), so they must be
 percent-encoded in the URL; the route accepts the whole remaining path for that reason.
+
+### Guided run flow on `/api`
+
+The console's guided flow adds optional fields to `POST /api/evaluations`; every one defaults, so
+callers that predate the flow are unchanged. `purpose` (≤2000 characters) and the optional
+`context`/`context_name` (the masked text and file name of an attached context file, ≤40,000
+characters) are the brief the run is read against: they are masked in code, read by the LLM judges
+as background (never evidence), stored in the report under `brief` and folded into the run key.
+`search_mode` is `all` (source order) or `relevant` (deterministic BM25 ranking of the
+conversations against the purpose plus any attached context; no model call, ties keep source
+order). `metric_ids` (≤64) replaces the benchmark's metric selection for that run — validated
+against the catalogue, the safety baseline is routed separately and an empty selection is refused.
+`weights` (≤64 entries, each 0 < w ≤ 100) is a per-metric preference that changes only how much a
+metric counts inside its own dimension: dimension weights, coverage and the verdict rules are
+untouched, and a non-default weight changes the run key because it changes the arithmetic.
+`custom_metrics` (≤20 entries, each `{id, name, dimension, definition}`) adds user-defined metrics
+to that run: the id must carry the dimension prefix (for example `BO-USR1`), must not collide with
+a packaged metric, and the name and definition are bounded. Each becomes an LLM-judged metric with
+the user's definition as its rubric and generic anchored 0-4 anchors, joins the selection, is
+recorded under `custom_metrics` in the report and is still explained by the recommendations
+endpoint after a restart; the packaged catalogue and rubrics are never modified. A bad preference
+is rejected synchronously with `400` instead of queueing a run that can only fail; `/v1` keeps its
+own request model and does not take these fields.
+
+| Route | Returns |
+| --- | --- |
+| `POST /api/context/extract` | the masked, bounded text of a brief attachment (PDF, DOCX, TXT or MD) with its format, character count, masked-PII count and warnings; `.doc` and other suffixes answer `415`, unsupported or empty files `400` |
+| `POST /api/source/preview` | what the run would read before anything runs — selected conversations with relevance and a turn preview, the metadata checklist (present / missing / blocking metrics), routing scope (with each metric's definition, benchmark, baseline and custom flags) and the not-assessable list — using the same routing function as the run and calling no model |
+| `GET /api/evaluations/{id}/recommendations` | deterministic per-metric explanation from the stored report and packaged rubrics: the next rubric anchor above the score, the judge's own rationale with verified citations, how the number was computed, and the not-evaluated disclaimer with the metadata that would unlock each metric |
+| `POST /api/evaluations/{id}/ask` | an answer about that run from its own report and brief only, built from a compact masked context (`503` when no model endpoint is configured, `502` when the model call fails); it never writes to a run or changes a score |
+
+`GET /api/metrics` and `GET /v1/metrics` mark each metric with `benchmark` (covered by the
+Industry Benchmark or the safety baseline) and `baseline`, and carry its one-line `definition`. The
+console runs the `benchmark` profile (`engine/src/agentlens/config/profiles/benchmark.yaml`: 19
+MVP-tier metrics across BO, RQ, UX and AE, plus the always-on safety baseline in RS) and no longer
+offers profile selection; `GET /api/profiles` and `GET /v1/profiles` still list the packaged
+profiles for the CLI and older runs.
+
+The console renders these values; it does not compute scores, recommendations or delta arithmetic.
 
 ## Commands
 

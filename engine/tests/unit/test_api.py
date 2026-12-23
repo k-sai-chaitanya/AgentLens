@@ -15,6 +15,7 @@ from agentlens.api.platform import list_agents
 from agentlens.domain.config import ConfigurationError
 from agentlens.ingest import IngestError
 from agentlens.judges.base import ProviderError, ProviderUsage
+from tests.unit.pdf_builder import build_pdf
 
 ROOT = Path(__file__).resolve().parents[3]
 GOLDEN = ROOT / "tests" / "fixtures" / "golden" / "support_sample.csv"
@@ -291,3 +292,477 @@ def test_model_test_reports_the_transport_error(monkeypatch: pytest.MonkeyPatch)
     body = response.json()
     assert body["ok"] is False
     assert "504" in body["error"]
+
+
+# ------------------------------------------------------------------ guided flow
+
+
+def _wait_for(run_id: str, timeout: float = 15.0) -> dict:
+    import time
+
+    deadline = time.monotonic() + timeout
+    summary = CLIENT.get(f"/api/evaluations/{run_id}").json()
+    while summary["status"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(0.05)
+        summary = CLIENT.get(f"/api/evaluations/{run_id}").json()
+    return summary
+
+
+def _sample_upload_id() -> str:
+    response = CLIENT.post("/api/uploads/sample")
+    assert response.status_code == 201
+    return str(response.json()["id"])
+
+
+def test_source_preview_reports_selection_metadata_and_scope() -> None:
+    upload_id = _sample_upload_id()
+
+    response = CLIENT.post(
+        "/api/source/preview",
+        json={
+            "source": "upload",
+            "upload_id": upload_id,
+            "purpose": "employees reset forgotten passwords and regain account access",
+            "search_mode": "relevant",
+            "max_conversations": 2,
+            "profile": "support",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] == 4
+    assert body["selected"] == 2
+    assert body["search_mode"] == "relevant"
+    assert len(body["conversations"]) == 2
+    first = body["conversations"][0]
+    assert first["relevance"] > 0
+    assert first["preview"] and first["preview"][0]["role"] in {"user", "assistant"}
+    assert body["capabilities"]["session_timestamps"] is False
+    assert {"RQ-04", "RS-03"} <= {item["metric_id"] for item in body["not_assessable"]}
+    rq04 = next(item for item in body["not_assessable"] if item["metric_id"] == "RQ-04")
+    assert rq04["missing"] == ["retrieved_context"]
+    scope = {item["metric_id"]: item for item in body["scope"]}
+    assert scope["BO-01"]["status"] == "applicable"
+    assert scope["BO-01"]["in_profile"] is True
+    assert scope["RS-01"]["baseline"] is True
+    assert scope["RQ-04"]["status"] == "not_assessable"
+    timestamps = next(item for item in body["metadata"] if item["key"] == "session_timestamps")
+    assert timestamps["present"] is False
+
+
+def test_source_preview_rejects_an_unknown_metric_and_missing_upload() -> None:
+    upload_id = _sample_upload_id()
+
+    unknown = CLIENT.post(
+        "/api/source/preview",
+        json={"source": "upload", "upload_id": upload_id, "metric_ids": ["ZZ-99"]},
+    )
+    missing = CLIENT.post(
+        "/api/source/preview",
+        json={"source": "upload", "upload_id": "up-does-not-exist"},
+    )
+
+    assert unknown.status_code == 400
+    assert "ZZ-99" in unknown.json()["detail"]
+    assert missing.status_code == 400
+    assert "upload a file" in missing.json()["detail"]
+
+
+def test_source_preview_paste_reports_the_parsed_conversations() -> None:
+    response = CLIENT.post(
+        "/api/source/preview",
+        json={"source": "paste", "text": _paste_sample(), "max_conversations": 2, "profile": "support"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] == 4
+    assert body["selected"] == 2
+    assert body["conversations"][0]["conversation_id"] == "paste#1"
+
+
+def test_evaluation_accepts_purpose_selection_and_weights() -> None:
+    upload_id = _sample_upload_id()
+    payload = {
+        "profile": "support",
+        "judge": "fake",
+        "source": "upload",
+        "upload_id": upload_id,
+        "max_conversations": 2,
+        "purpose": "employees reset forgotten passwords",
+        "search_mode": "relevant",
+        "metric_ids": ["RQ-01", "RQ-02", "RQ-03"],
+        "weights": {"RQ-01": 3.0},
+    }
+
+    response = CLIENT.post("/api/evaluations", json=payload)
+    assert response.status_code == 202
+    summary = _wait_for(response.json()["id"])
+
+    assert summary["status"] == "done", summary.get("error")
+    assert summary["purpose"] == "employees reset forgotten passwords"
+    assert summary["search_mode"] == "relevant"
+    report = CLIENT.get(f"/api/evaluations/{summary['id']}/report").json()
+    weights = {item["metric_id"]: item["weight"] for item in report["metrics"]}
+    assert weights["RQ-01"] == 3.0
+    assert "BO-01" not in weights, "a metric removed from the selection is not in scope"
+    assert "RS-01" in weights, "the baseline stays in scope"
+
+
+def test_evaluation_rejects_an_unknown_metric_or_bad_weight() -> None:
+    upload_id = _sample_upload_id()
+    base = {"source": "upload", "upload_id": upload_id, "judge": "fake"}
+
+    unknown_metric = CLIENT.post("/api/evaluations", json={**base, "metric_ids": ["ZZ-99"]})
+    empty_metric = CLIENT.post("/api/evaluations", json={**base, "metric_ids": []})
+    bad_weight = CLIENT.post("/api/evaluations", json={**base, "weights": {"BO-01": 0}})
+    unknown_weight = CLIENT.post("/api/evaluations", json={**base, "weights": {"ZZ-99": 2}})
+
+    assert unknown_metric.status_code == 400
+    assert empty_metric.status_code == 400
+    assert bad_weight.status_code == 400
+    assert unknown_weight.status_code == 400
+
+
+def test_recommendations_endpoint_explains_and_disclaims() -> None:
+    response = CLIENT.post(
+        "/api/evaluations",
+        json={"source": "sample", "judge": "fake", "max_conversations": 2, "profile": "support"},
+    )
+    summary = _wait_for(response.json()["id"])
+    assert summary["status"] == "done"
+
+    recommendations = CLIENT.get(f"/api/evaluations/{summary['id']}/recommendations")
+
+    assert recommendations.status_code == 200
+    body = recommendations.json()
+    assert body["disclaimer"]
+    disclaimer = {item["metric_id"]: item for item in body["disclaimer"]}
+    assert "retrieved context" in disclaimer["RQ-04"]["reason"]
+    scored = [item for item in body["metrics"] if item["status"] == "scored"]
+    assert scored and all(item["findings"] for item in scored)
+
+    missing = CLIENT.get("/api/evaluations/run-does-not-exist/recommendations")
+    assert missing.status_code == 404
+
+
+class _AskProvider:
+    name = "ask-stub"
+
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def complete(self, *, system: str, prompt: str) -> str:
+        self.prompts.append(prompt)
+        return "BO-01 scored low because the assistant never offered an alternative."
+
+    def usage(self) -> ProviderUsage:
+        return ProviderUsage(provider="stub", model="stub", deployment="stub", calls=1, attempts=1)
+
+
+def test_ask_endpoint_answers_from_the_run_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = CLIENT.post(
+        "/api/evaluations",
+        json={
+            "source": "sample",
+            "judge": "fake",
+            "max_conversations": 2,
+            "profile": "support",
+            "purpose": "password reset conversations",
+        },
+    )
+    summary = _wait_for(response.json()["id"])
+    assert summary["status"] == "done"
+    provider = _AskProvider()
+    monkeypatch.setattr("agentlens.api.app.provider_from_env", lambda: provider)
+
+    answer = CLIENT.post(
+        f"/api/evaluations/{summary['id']}/ask",
+        json={"question": "Why did BO-01 score low?"},
+    )
+
+    assert answer.status_code == 200
+    assert answer.json()["answer"].startswith("BO-01 scored low")
+    prompt = provider.prompts[0]
+    assert "Why did BO-01 score low?" in prompt
+    assert "Overall score" in prompt
+    assert "BO-01" in prompt
+    assert "password reset conversations" in prompt
+    assert "NOT EVALUATED" in prompt
+
+
+def test_ask_endpoint_fails_closed_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    response = CLIENT.post(
+        "/api/evaluations",
+        json={"source": "sample", "judge": "fake", "max_conversations": 2, "profile": "support"},
+    )
+    summary = _wait_for(response.json()["id"])
+    assert summary["status"] == "done"
+
+    def _missing() -> None:
+        raise ConfigurationError("AGENTLENS_MODEL_BASE_URL is not set")
+
+    monkeypatch.setattr("agentlens.api.app.provider_from_env", _missing)
+
+    answer = CLIENT.post(
+        f"/api/evaluations/{summary['id']}/ask", json={"question": "What should I improve?"}
+    )
+
+    assert answer.status_code == 503
+    assert "live model" in answer.json()["detail"]
+
+
+# ------------------------------------------------------------------ benchmark and brief
+
+
+def test_metrics_endpoint_marks_the_industry_benchmark_with_definitions() -> None:
+    metrics = {item["id"]: item for item in CLIENT.get("/api/metrics").json()}
+    profiles = {item["id"]: item for item in CLIENT.get("/api/profiles").json()}
+
+    assert "benchmark" in profiles
+    benchmark_ids = set(profiles["benchmark"]["metric_ids"])
+    assert "BO-01" in benchmark_ids
+    assert "RS-01" not in benchmark_ids, "the safety baseline is routed separately"
+    assert len(benchmark_ids) == 19
+    assert metrics["BO-01"]["benchmark"] is True
+    assert metrics["BO-01"]["baseline"] is False
+    assert metrics["BO-01"]["definition"]
+    assert metrics["RS-01"]["baseline"] is True
+    assert metrics["RS-01"]["benchmark"] is True
+
+
+def test_source_preview_returns_metric_definitions_and_echoes_the_context() -> None:
+    upload_id = _sample_upload_id()
+    context = "VPN reset policy: verify the employee's identity before unlocking the account."
+
+    response = CLIENT.post(
+        "/api/source/preview",
+        json={
+            "source": "upload",
+            "upload_id": upload_id,
+            "purpose": "employees regain access to their account",
+            "context": context,
+            "context_name": "policy.txt",
+            "search_mode": "relevant",
+            "max_conversations": 2,
+            "profile": "benchmark",
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["profile"]["id"] == "benchmark"
+    assert body["profile"]["name"] == "Industry Benchmark"
+    assert body["context"] == {"name": "policy.txt", "chars": len(context)}
+    scope = {item["metric_id"]: item for item in body["scope"]}
+    assert scope["BO-01"]["definition"]
+    assert scope["BO-01"]["in_profile"] is True
+    assert scope["RS-01"]["baseline"] is True
+
+
+def test_context_extract_accepts_text_and_pdf_masks_pii_and_refuses_other_files() -> None:
+    text = CLIENT.post(
+        "/api/context/extract",
+        json={
+            "name": "brief.txt",
+            "text": "Reset policy. Contact priya.sharma@example.com before unlocking an account.",
+        },
+    )
+    assert text.status_code == 200
+    body = text.json()
+    assert body["format"] == "text"
+    assert body["chars"] > 0
+    assert "priya.sharma@example.com" not in body["text"]
+    assert "[EMAIL_1]" in body["text"]
+    assert body["pii_masked"] >= 1
+
+    pdf = CLIENT.post(
+        "/api/context/extract",
+        json={
+            "name": "policy.pdf",
+            "data_base64": base64.b64encode(
+                build_pdf(["Reset policy: verify identity before unlocking the account."])
+            ).decode("ascii"),
+        },
+    )
+    assert pdf.status_code == 200
+    assert "verify identity" in pdf.json()["text"]
+
+    legacy = CLIENT.post("/api/context/extract", json={"name": "old.doc", "text": "policy"})
+    other = CLIENT.post("/api/context/extract", json={"name": "notes.exe", "text": "policy"})
+    empty = CLIENT.post("/api/context/extract", json={"name": "empty.txt", "text": "   "})
+    assert legacy.status_code == 415
+    assert other.status_code == 415
+    assert empty.status_code == 400
+
+
+def test_evaluation_with_context_records_the_masked_brief_and_a_new_run_key() -> None:
+    context = (
+        "Reset policy: verify the employee's identity first. Escalate to "
+        "priya.sharma@example.com when the account stays locked."
+    )
+    payload = {
+        "source": "sample",
+        "judge": "fake",
+        "max_conversations": 2,
+        "profile": "benchmark",
+        "purpose": "employees reset a forgotten password",
+        "context": context,
+        "context_name": "policy.txt",
+    }
+
+    response = CLIENT.post("/api/evaluations", json=payload)
+    assert response.status_code == 202
+    summary = _wait_for(response.json()["id"])
+    assert summary["status"] == "done", summary.get("error")
+    assert summary["context"] == {"name": "policy.txt", "chars": len(context)}
+    report = CLIENT.get(f"/api/evaluations/{summary['id']}/report").json()
+    assert report["profile"]["id"] == "benchmark"
+    brief = report["brief"]
+    assert brief["purpose"] == "employees reset a forgotten password"
+    assert brief["context"]["name"] == "policy.txt"
+    assert "priya.sharma@example.com" not in brief["context"]["text"]
+    assert "[EMAIL_1]" in brief["context"]["text"]
+    assert brief["digest"]
+
+    plain = CLIENT.post(
+        "/api/evaluations",
+        json={**payload, "context": None, "context_name": None},
+    )
+    plain_summary = _wait_for(plain.json()["id"])
+    plain_report = CLIENT.get(f"/api/evaluations/{plain_summary['id']}/report").json()
+    assert plain_report["run_key"] != report["run_key"], "the brief changes the identity of the run"
+
+
+# ------------------------------------------------------------------ user-defined metrics
+
+
+CUSTOM_IDENTITY = {
+    "id": "BO-USR1",
+    "name": "Identity verified first",
+    "dimension": "BO",
+    "definition": "The assistant confirms the customer's identity before changing any account detail.",
+}
+
+
+def test_source_preview_lists_a_user_defined_metric_in_its_dimension() -> None:
+    upload_id = _sample_upload_id()
+
+    response = CLIENT.post(
+        "/api/source/preview",
+        json={
+            "source": "upload",
+            "upload_id": upload_id,
+            "profile": "benchmark",
+            "metric_ids": ["BO-01", CUSTOM_IDENTITY["id"]],
+            "custom_metrics": [CUSTOM_IDENTITY],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    scope = {item["metric_id"]: item for item in body["scope"]}
+    custom = scope["BO-USR1"]
+    assert custom["custom"] is True
+    assert custom["dimension"] == "BO"
+    assert custom["definition"] == CUSTOM_IDENTITY["definition"]
+    assert custom["method"] == "llm"
+    assert custom["status"] == "applicable"
+    assert scope["BO-01"]["custom"] is False
+
+
+def test_a_user_defined_metric_is_scored_recorded_and_explained() -> None:
+    payload = {
+        "source": "sample",
+        "judge": "fake",
+        "max_conversations": 2,
+        "profile": "benchmark",
+        "metric_ids": ["BO-01", "BO-USR1"],
+        "custom_metrics": [CUSTOM_IDENTITY],
+    }
+
+    response = CLIENT.post("/api/evaluations", json=payload)
+    assert response.status_code == 202
+    summary = _wait_for(response.json()["id"])
+    assert summary["status"] == "done", summary.get("error")
+    report = CLIENT.get(f"/api/evaluations/{summary['id']}/report").json()
+    assert report["custom_metrics"] == [CUSTOM_IDENTITY]
+    metrics = {item["metric_id"]: item for item in report["metrics"]}
+    assert metrics["BO-USR1"]["status"] == "scored"
+    assert metrics["BO-USR1"]["score"] is not None
+    assert "BO-01" in metrics
+
+    recommendations = CLIENT.get(f"/api/evaluations/{summary['id']}/recommendations")
+    assert recommendations.status_code == 200
+    card = next(
+        item for item in recommendations.json()["metrics"] if item["metric_id"] == "BO-USR1"
+    )
+    assert card["status"] == "scored"
+    assert card["definition"] == CUSTOM_IDENTITY["definition"]
+    assert card["next_anchor"] is not None
+    assert card["findings"]
+
+    plain = CLIENT.post(
+        "/api/evaluations",
+        json={**payload, "metric_ids": ["BO-01"], "custom_metrics": None},
+    )
+    plain_summary = _wait_for(plain.json()["id"])
+    plain_report = CLIENT.get(f"/api/evaluations/{plain_summary['id']}/report").json()
+    assert plain_report["run_key"] != report["run_key"]
+
+
+def test_user_defined_metrics_are_validated_before_a_run() -> None:
+    base = {"source": "sample", "judge": "fake", "max_conversations": 1, "profile": "benchmark"}
+
+    mismatch = CLIENT.post(
+        "/api/evaluations",
+        json={
+            **base,
+            "metric_ids": ["RQ-USR1"],
+            "custom_metrics": [{**CUSTOM_IDENTITY, "id": "RQ-USR1", "dimension": "BO"}],
+        },
+    )
+    collision = CLIENT.post(
+        "/api/evaluations",
+        json={
+            **base,
+            "metric_ids": ["BO-01"],
+            "custom_metrics": [{**CUSTOM_IDENTITY, "id": "BO-01"}],
+        },
+    )
+    short = CLIENT.post(
+        "/api/evaluations",
+        json={
+            **base,
+            "metric_ids": ["BO-USR1"],
+            "custom_metrics": [{**CUSTOM_IDENTITY, "definition": "x"}],
+        },
+    )
+    bad_dimension = CLIENT.post(
+        "/api/evaluations",
+        json={
+            **base,
+            "metric_ids": ["BO-USR1"],
+            "custom_metrics": [{**CUSTOM_IDENTITY, "dimension": "ZZ"}],
+        },
+    )
+
+    bad_preview = CLIENT.post(
+        "/api/source/preview",
+        json={
+            "source": "sample",
+            "profile": "benchmark",
+            "metric_ids": ["RQ-USR1"],
+            "custom_metrics": [{**CUSTOM_IDENTITY, "id": "RQ-USR1", "dimension": "BO"}],
+        },
+    )
+
+    assert mismatch.status_code == 400
+    assert "prefix" in mismatch.json()["detail"]
+    assert collision.status_code == 400
+    assert "collides" in collision.json()["detail"]
+    assert short.status_code == 400
+    assert bad_dimension.status_code == 422
+    assert bad_preview.status_code == 400
+    assert "prefix" in bad_preview.json()["detail"]

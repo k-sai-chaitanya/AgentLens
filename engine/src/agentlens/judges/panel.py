@@ -54,6 +54,7 @@ def build_panel(
     judge_name: str,
     provider: ModelProvider | None = None,
     skip_without_context: bool = False,
+    brief: str | None = None,
 ) -> dict[str, Judge]:
     """Build one judge per family.
 
@@ -81,6 +82,7 @@ def build_panel(
                 metrics=metrics,
                 rubrics=rubrics,
                 provider=provider,
+                brief=brief,
             )
         if skip_without_context and family == "grounding":
             judge = GroundingJudge(family=family, judge=judge)

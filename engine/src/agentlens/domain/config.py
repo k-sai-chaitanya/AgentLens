@@ -27,6 +27,8 @@ class Metric:
     tier: str
     critical: bool
     kpi_only: bool
+    #: One-line definition of what the metric checks, from the benchmark source.
+    definition: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +111,7 @@ def load_catalogue(path: Path | None = None) -> Catalogue:
             tier=str(entry.get("tier", "MVP")),
             critical=bool(entry.get("critical", False)),
             kpi_only=bool(entry.get("kpi_only", False)),
+            definition=str(entry.get("definition", "")),
         )
 
     return Catalogue(version=int(document.get("version", 1)), metrics=metrics)

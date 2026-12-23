@@ -91,3 +91,35 @@ def test_out_of_range_and_empty_inputs_are_rejected() -> None:
         score({"BO-01": 101})
     with pytest.raises(ValueError, match="no metric scores"):
         score({})
+
+
+def test_preference_weight_moves_the_mean_inside_a_dimension_only() -> None:
+    values = {"RQ-01": 100.0, "RQ-02": 0.0}
+
+    weighted = score(values, weights={"RQ-01": 3.0})
+
+    quality = weighted.dimension(Dimension.RQ)
+    assert quality is not None
+    assert quality.score == pytest.approx(75.0)
+    assert quality.metric_ids == ("RQ-01", "RQ-02")
+    assert weighted.coverage_pct == 25  # the dimension model is untouched
+
+
+def test_weights_of_one_are_the_default_arithmetic_mean() -> None:
+    values = {"RQ-01": 100.0, "RQ-02": 0.0, "BO-01": 50.0}
+
+    assert score(values).overall == pytest.approx(
+        score(values, weights={"RQ-01": 1.0, "RQ-02": 1.0}).overall
+    )
+
+
+def test_a_weight_for_a_metric_outside_the_values_is_ignored() -> None:
+    values = {"RQ-01": 100.0, "RQ-02": 0.0}
+
+    assert score(values, weights={"BO-01": 9.0}).overall == pytest.approx(50.0)
+
+
+@pytest.mark.parametrize("bad", [0, -1, float("nan"), float("inf")])
+def test_invalid_preference_weight_is_rejected(bad: float) -> None:
+    with pytest.raises(ValueError, match="positive number"):
+        score({"RQ-01": 100.0}, weights={"RQ-01": bad})

@@ -69,6 +69,26 @@ def _judge(response: str, metric_ids: Sequence[str] = ("BO-01",)) -> tuple[LLMJu
     return judge, provider
 
 
+def test_a_brief_is_included_in_the_prompt_as_background_not_evidence() -> None:
+    catalogue = load_catalogue()
+    provider = ScriptedProvider(json.dumps(VALID))
+    judge = LLMJudge(
+        family="outcome",
+        metrics=[catalogue.require("BO-01")],
+        rubrics=load_rubrics(),
+        provider=provider,
+        brief="Stated purpose: employees reset a forgotten password.",
+    )
+
+    judge.evaluate(_masked())
+
+    prompt = provider.calls[0][1]
+    assert "EVALUATION BRIEF" in prompt
+    assert "Stated purpose: employees reset a forgotten password." in prompt
+    assert "never as evidence" in prompt
+    assert "METRICS" in prompt and "CONVERSATION" in prompt
+
+
 def test_valid_response_is_parsed_with_citations() -> None:
     judge, provider = _judge(json.dumps(VALID))
 

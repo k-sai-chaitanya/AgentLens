@@ -89,6 +89,22 @@ class RawDocument:
             return sum(len(cell) for table in self.tables for row in table.rows for cell in row)
         return 0
 
+    def plain_text(self) -> str:
+        """Lines and table rows as one plain-text view.
+
+        This is for a document read as reference context (a brief attachment), not for mapping
+        conversations: nothing is interpreted, each table row becomes `cell | cell`.
+        """
+        blocks: list[str] = []
+        if self.lines:
+            blocks.append("\n".join(line.text for line in self.lines))
+        for table in self.tables:
+            rows = [" | ".join(cell for cell in row).rstrip(" |") for row in table.rows]
+            joined = "\n".join(row for row in rows if row.strip())
+            if joined:
+                blocks.append(joined)
+        return "\n\n".join(block for block in blocks if block.strip())
+
     def to_summary(self) -> dict[str, object]:
         return {
             "format": self.format,

@@ -31,9 +31,9 @@ from agentlens import __version__
 from agentlens.api import persistence, uploads
 from agentlens.api.auth import require_bearer
 from agentlens.api.persistence import Persister, StoredRun, StoredRunSummary
-from agentlens.api.runs import SAMPLE, evaluate_conversations
+from agentlens.api.runs import SAMPLE, benchmark_metric_ids, evaluate_conversations
 from agentlens.api.runs import profiles as load_profiles
-from agentlens.domain.config import ConfigurationError, load_catalogue
+from agentlens.domain.config import ConfigurationError, load_baseline, load_catalogue
 from agentlens.domain.conversation import Conversation
 from agentlens.ingest import IngestError, parse_csv, parse_text
 from agentlens.ingest.mask import mask
@@ -163,16 +163,21 @@ def profiles() -> list[dict[str, Any]]:
 @guarded.get("/metrics")
 def metrics() -> list[dict[str, Any]]:
     catalogue = load_catalogue()
+    benchmark = benchmark_metric_ids(catalogue)
+    baseline_ids = set(load_baseline(catalogue).all_metric_ids)
     return [
         {
             "id": metric.id,
             "name": metric.name,
+            "definition": metric.definition,
             "dimension": metric.dimension.value,
             "method": metric.method,
             "tier": metric.tier,
             "critical": metric.critical,
             "kpi_only": metric.kpi_only,
             "requires": list(metric.requires),
+            "benchmark": metric.id in benchmark,
+            "baseline": metric.id in baseline_ids,
         }
         for metric in sorted(catalogue.metrics.values(), key=lambda item: item.id)
     ]

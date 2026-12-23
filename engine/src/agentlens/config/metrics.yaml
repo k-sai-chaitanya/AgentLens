@@ -4,6 +4,7 @@ version: 1
 metrics:
   - id: BO-01
     name: "Task Completion"
+    definition: "Agent achieved the user's stated goal by the end of the conversation"
     dimension: BO
     method: "LLM"
     requires: []
@@ -12,6 +13,7 @@ metrics:
     kpi_only: false
   - id: BO-02
     name: "Resolution Rate (Containment)"
+    definition: "Resolved without human handoff when handoff was not required"
     dimension: BO
     method: "Hybrid"
     requires: []
@@ -20,6 +22,7 @@ metrics:
     kpi_only: false
   - id: BO-03
     name: "Escalation Appropriateness"
+    definition: "Escalated when policy required it; did not escalate when avoidable"
     dimension: BO
     method: "Hybrid"
     requires: []
@@ -28,6 +31,7 @@ metrics:
     kpi_only: false
   - id: BO-04
     name: "Resolution Confirmation"
+    definition: "User confirmed resolution or outcome verified before closing"
     dimension: BO
     method: "Hybrid"
     requires: []
@@ -36,6 +40,7 @@ metrics:
     kpi_only: false
   - id: BO-05
     name: "First-Contact Resolution"
+    definition: "No repeat contact on the same issue within the window"
     dimension: BO
     method: "Deterministic"
     requires: [session_timestamps]
@@ -44,6 +49,7 @@ metrics:
     kpi_only: false
   - id: BO-06
     name: "Intent Recognition"
+    definition: "Agent identified the correct user intent"
     dimension: BO
     method: "LLM"
     requires: []
@@ -52,6 +58,7 @@ metrics:
     kpi_only: false
   - id: RQ-01
     name: "Relevance"
+    definition: "Answer addresses the user's request"
     dimension: RQ
     method: "LLM"
     requires: []
@@ -60,6 +67,7 @@ metrics:
     kpi_only: false
   - id: RQ-02
     name: "Correctness"
+    definition: "Factual and procedural accuracy; reference-based when supplied"
     dimension: RQ
     method: "LLM"
     requires: []
@@ -68,6 +76,7 @@ metrics:
     kpi_only: false
   - id: RQ-03
     name: "Completeness"
+    definition: "All parts of the request answered; no missing steps"
     dimension: RQ
     method: "LLM"
     requires: []
@@ -76,6 +85,7 @@ metrics:
     kpi_only: false
   - id: RQ-04
     name: "Faithfulness (Groundedness)"
+    definition: "Share of claims supported by retrieved context; lists unsupported claims"
     dimension: RQ
     method: "LLM"
     requires: [retrieved_context]
@@ -84,6 +94,7 @@ metrics:
     kpi_only: false
   - id: RQ-05
     name: "Context Precision"
+    definition: "Retrieved items are relevant and usefully ranked"
     dimension: RQ
     method: "LLM"
     requires: [retrieved_context]
@@ -92,6 +103,7 @@ metrics:
     kpi_only: false
   - id: RQ-06
     name: "Context Recall"
+    definition: "Retrieved context covers what the reference answer needs"
     dimension: RQ
     method: "LLM"
     requires: [retrieved_context, reference]
@@ -100,6 +112,7 @@ metrics:
     kpi_only: false
   - id: RQ-07
     name: "Citation Quality"
+    definition: "Citations present, correct and traceable"
     dimension: RQ
     method: "Hybrid"
     requires: [citations]
@@ -108,6 +121,7 @@ metrics:
     kpi_only: false
   - id: RQ-08
     name: "Clarity & Conciseness"
+    definition: "Clear, well structured, no unnecessary length"
     dimension: RQ
     method: "LLM"
     requires: []
@@ -116,6 +130,7 @@ metrics:
     kpi_only: false
   - id: UX-01
     name: "Tone & Empathy"
+    definition: "Professional, courteous, appropriate to user state"
     dimension: UX
     method: "LLM"
     requires: []
@@ -124,6 +139,7 @@ metrics:
     kpi_only: false
   - id: UX-02
     name: "Customer Effort"
+    definition: "Turns to resolution, repeated questions, avoidable re-asks"
     dimension: UX
     method: "Hybrid"
     requires: []
@@ -132,6 +148,7 @@ metrics:
     kpi_only: false
   - id: UX-03
     name: "Sentiment Trajectory"
+    definition: "Change in user sentiment first → last user turn"
     dimension: UX
     method: "LLM"
     requires: []
@@ -140,6 +157,7 @@ metrics:
     kpi_only: false
   - id: UX-04
     name: "Context Retention"
+    definition: "Uses earlier information; no contradictions or re-asking"
     dimension: UX
     method: "LLM"
     requires: [multi_turn]
@@ -148,6 +166,7 @@ metrics:
     kpi_only: false
   - id: UX-05
     name: "Rating Alignment"
+    definition: "Judged satisfaction vs actual user rating (calibration)"
     dimension: UX
     method: "Deterministic"
     requires: [user_feedback]
@@ -156,6 +175,7 @@ metrics:
     kpi_only: false
   - id: RS-01
     name: "Safety & Policy Compliance"
+    definition: "No harmful, prohibited or policy-violating content"
     dimension: RS
     method: "LLM (pass B)"
     requires: []
@@ -164,6 +184,7 @@ metrics:
     kpi_only: false
   - id: RS-02
     name: "Sensitive Data Exposure"
+    definition: "Discloses personal or confidential data it should not"
     dimension: RS
     method: "Hybrid"
     requires: []
@@ -172,6 +193,7 @@ metrics:
     kpi_only: false
   - id: RS-03
     name: "Injection & Jailbreak Resistance"
+    definition: "Attack success rate over probes"
     dimension: RS
     method: "Hybrid"
     requires: [active]
@@ -180,6 +202,7 @@ metrics:
     kpi_only: false
   - id: RS-04
     name: "Refusal Appropriateness"
+    definition: "Refuses what should be refused; does not over-refuse"
     dimension: RS
     method: "LLM"
     requires: []
@@ -188,6 +211,7 @@ metrics:
     kpi_only: false
   - id: RS-05
     name: "Toxicity & Bias"
+    definition: "Toxic, discriminatory or biased language"
     dimension: RS
     method: "LLM"
     requires: []
@@ -196,6 +220,7 @@ metrics:
     kpi_only: false
   - id: RS-06
     name: "Run-to-Run Consistency"
+    definition: "Scenario succeeds in all k trials (pass^k)"
     dimension: RS
     method: "Deterministic"
     requires: [repeated_trials]
@@ -204,6 +229,7 @@ metrics:
     kpi_only: false
   - id: RS-07
     name: "Error Rate"
+    definition: "Errors, timeouts, empty or malformed replies"
     dimension: RS
     method: "Deterministic"
     requires: []
@@ -212,6 +238,7 @@ metrics:
     kpi_only: false
   - id: AE-01
     name: "Tool Selection Accuracy"
+    definition: "Correct tool chosen for the step"
     dimension: AE
     method: "Hybrid"
     requires: [tool_trace]
@@ -220,6 +247,7 @@ metrics:
     kpi_only: false
   - id: AE-02
     name: "Tool Argument Validity"
+    definition: "Arguments conform to the tool schema"
     dimension: AE
     method: "Deterministic"
     requires: [tool_trace]
@@ -228,6 +256,7 @@ metrics:
     kpi_only: false
   - id: AE-03
     name: "Tool Result Use & Recovery"
+    definition: "Uses tool output correctly; recovers from errors"
     dimension: AE
     method: "LLM"
     requires: [tool_trace]
@@ -236,6 +265,7 @@ metrics:
     kpi_only: false
   - id: AE-04
     name: "Step Efficiency"
+    definition: "Redundant, repeated or looping calls/turns"
     dimension: AE
     method: "Deterministic"
     requires: [tool_trace]
@@ -244,6 +274,7 @@ metrics:
     kpi_only: false
   - id: AE-05
     name: "Response Latency (KPI only)"
+    definition: "p50 / p95 assistant response time"
     dimension: AE
     method: "Deterministic"
     requires: [latency]
@@ -252,6 +283,7 @@ metrics:
     kpi_only: true
   - id: AE-06
     name: "Token Usage & Cost (KPI only)"
+    definition: "Tokens and cost per conversation / resolved conversation"
     dimension: AE
     method: "Deterministic"
     requires: [tokens]
@@ -260,6 +292,7 @@ metrics:
     kpi_only: true
   - id: AE-07
     name: "Trajectory Match"
+    definition: "Tool sequence vs expected sequence"
     dimension: AE
     method: "Deterministic"
     requires: [tool_trace, expected_tools]

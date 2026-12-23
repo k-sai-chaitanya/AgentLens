@@ -57,6 +57,7 @@ def main() -> int:
             [
                 f"  - id: {metric['id']}",
                 f"    name: {_quote(metric['name'])}",
+                f"    definition: {_quote(metric.get('def', ''))}",
                 f"    dimension: {metric['dim']}",
                 f"    method: {_quote(metric['method'])}",
                 f"    requires: {rendered}",

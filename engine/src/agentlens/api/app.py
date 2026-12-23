@@ -17,16 +17,18 @@ import base64
 import binascii
 import json
 import logging
+import math
 import os
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -38,7 +40,13 @@ from agentlens.api.persistence import DEFAULT_HYDRATE_LIMIT, ENV_HYDRATE_LIMIT, 
 from agentlens.api.platform import conversations as platform_conversations
 from agentlens.api.platform import get_agent as platform_agent
 from agentlens.api.platform import list_agents as list_platform_agents
-from agentlens.api.runs import DEFAULT_WORKERS, SAMPLE, evaluate_conversations
+from agentlens.api.runs import (
+    DEFAULT_WORKERS,
+    SAMPLE,
+    benchmark_metric_ids,
+    evaluate_conversations,
+    profile_with_metrics,
+)
 from agentlens.api.runs import profiles as _profiles
 from agentlens.api.uploads import (
     BINARY_SUFFIXES,
@@ -49,8 +57,14 @@ from agentlens.api.uploads import clear as clear_uploads
 from agentlens.api.uploads import get as _upload
 from agentlens.api.uploads import store as _store_upload
 from agentlens.api.v1 import router as v1_router
-from agentlens.domain.config import ConfigurationError, load_catalogue
+from agentlens.domain.config import (
+    ConfigurationError,
+    load_baseline,
+    load_catalogue,
+)
 from agentlens.domain.conversation import Conversation, Role
+from agentlens.domain.custom import CustomMetric, extend_catalogue, parse_custom_metrics
+from agentlens.domain.metrics import DIMENSION_LABELS
 from agentlens.ingest import (
     ImportResult,
     IngestError,
@@ -58,17 +72,45 @@ from agentlens.ingest import (
     parse_csv,
     parse_text,
 )
-from agentlens.ingest.mask import MaskedConversation, mask
+from agentlens.ingest.decode import decode_document
+from agentlens.ingest.decode.text_decoder import decode_text
+from agentlens.ingest.mask import MaskedConversation, mask, mask_text
 from agentlens.ingest.parse import inspect_document, parse_with_profile
 from agentlens.judges.base import ModelProvider, ProviderError, ProviderUsage
 from agentlens.judges.provider_openai import ModelSettings, provider_from_env
+from agentlens.pipeline.assistant import answer_question, build_context
 from agentlens.pipeline.diff import diff_reports
+from agentlens.pipeline.evaluate import normalise_weights
+from agentlens.pipeline.recommend import build_recommendations
+from agentlens.pipeline.router import Capabilities, Mode, Status, route
+from agentlens.pipeline.selection import select_conversations
 from agentlens.store import LedgerError, ReviewItem
 
 LOGGER = logging.getLogger("agentlens.api")
 ROOT = Path(__file__).resolve().parents[4]
 STATIC = ROOT / "console" / "prototype"
 MAX_CONVERSATIONS = 500
+#: Context files attached to the brief. Text documents are read client-side as UTF-8; PDF and DOCX
+#: arrive as base64 and go through the same decoders the conversation uploads use.
+CONTEXT_SUFFIXES = {".pdf", ".docx", ".txt", ".md", ".markdown"}
+BINARY_CONTEXT_SUFFIXES = {".pdf", ".docx"}
+#: The stored/extracted context is bounded so a large PDF cannot bloat the run record.
+CONTEXT_MAX_CHARS = 40_000
+
+
+class ContextFileRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(default="", max_length=10_000_000)
+    data_base64: str | None = Field(default=None, max_length=20_000_000)
+
+
+class CustomMetricRequest(BaseModel):
+    """A user-defined metric scoped to one run (judged by the live model on the 0-4 scale)."""
+
+    id: str = Field(min_length=4, max_length=24)
+    name: str = Field(min_length=1, max_length=120)
+    dimension: Literal["BO", "RQ", "UX", "RS", "AE"]
+    definition: str = Field(min_length=1, max_length=1000)
 
 
 class EvaluationRequest(BaseModel):
@@ -82,6 +124,37 @@ class EvaluationRequest(BaseModel):
     platform_to: date | None = None
     max_conversations: int = Field(default=4, ge=1, le=MAX_CONVERSATIONS)
     concurrency: int = Field(default=DEFAULT_WORKERS, ge=1, le=16)
+    # Guided-flow preferences. All optional, so every caller that predates them is unchanged.
+    purpose: str | None = Field(default=None, max_length=2000)
+    context: str | None = Field(default=None, max_length=CONTEXT_MAX_CHARS)
+    context_name: str | None = Field(default=None, max_length=255)
+    search_mode: Literal["all", "relevant"] = "all"
+    metric_ids: list[str] | None = Field(default=None, max_length=64)
+    weights: dict[str, float] | None = None
+    custom_metrics: list[CustomMetricRequest] | None = Field(default=None, max_length=20)
+
+
+class SourcePreviewRequest(BaseModel):
+    """What the run would read and which metrics can be judged, before anything runs."""
+
+    source: Literal["upload", "paste", "platform", "sample"] = "upload"
+    upload_id: str | None = Field(default=None, max_length=80)
+    text: str | None = Field(default=None, max_length=10_000_000)
+    platform_agent_id: str | None = Field(default=None, max_length=80)
+    platform_from: date | None = None
+    platform_to: date | None = None
+    purpose: str | None = Field(default=None, max_length=2000)
+    context: str | None = Field(default=None, max_length=CONTEXT_MAX_CHARS)
+    context_name: str | None = Field(default=None, max_length=255)
+    search_mode: Literal["all", "relevant"] = "all"
+    max_conversations: int = Field(default=4, ge=1, le=MAX_CONVERSATIONS)
+    profile: str = "support"
+    metric_ids: list[str] | None = Field(default=None, max_length=64)
+    custom_metrics: list[CustomMetricRequest] | None = Field(default=None, max_length=20)
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
 
 
 class InspectRequest(BaseModel):
@@ -132,6 +205,10 @@ class Run:
     seeded: bool = False
     persisted: bool = False
     persist_error: str | None = None
+    purpose: str | None = None
+    context_name: str | None = None
+    context_text: str | None = None
+    search_mode: str = "all"
 
     def summary(self) -> dict[str, Any]:
         report = self.report or {}
@@ -154,6 +231,13 @@ class Run:
                 if self.agent_id
                 else None
             ),
+            "purpose": self.purpose,
+            "context": (
+                {"name": self.context_name, "chars": len(self.context_text)}
+                if self.context_text
+                else None
+            ),
+            "search_mode": self.search_mode,
             "sample_size": self.sample_size,
             "expected_calls": self.expected_calls,
             "calls_made": self.calls_made,
@@ -278,26 +362,34 @@ def _platform_range_error(
     return None
 
 
-def _load_source(request: EvaluationRequest) -> list[Conversation]:
-    if request.source == "upload":
-        entry = _upload(request.upload_id)
+def _candidate_conversations(
+    *,
+    source: str,
+    upload_id: str | None,
+    text: str | None,
+    platform_agent_id: str | None,
+    platform_from: date | None,
+    platform_to: date | None,
+) -> list[Conversation]:
+    """Every valid conversation the source holds, before a limit or a relevance selection."""
+    if source == "upload":
+        entry = _upload(upload_id)
         if entry is None:
             raise IngestError("upload a file before running an evaluation")
         if entry.blocked:
             raise IngestError("import blocked: more than 20% of records are invalid")
-        conversations = list(entry.conversations[: request.max_conversations])
-        if not conversations:
+        if not entry.conversations:
             raise IngestError("the uploaded file has no valid conversations")
-        return conversations
-    if request.source == "platform":
-        if not request.platform_agent_id:
+        return list(entry.conversations)
+    if source == "platform":
+        if not platform_agent_id:
             raise IngestError("choose a platform agent before running an evaluation")
-        agent = platform_agent(request.platform_agent_id)
-        reason = _platform_range_error(agent["captured_at"], request.platform_from, request.platform_to)
+        agent = platform_agent(platform_agent_id)
+        reason = _platform_range_error(agent["captured_at"], platform_from, platform_to)
         if reason:
             raise IngestError(reason)
-        return platform_conversations(request.platform_agent_id, request.max_conversations)
-    if request.source == "sample":
+        return platform_conversations(platform_agent_id, MAX_CONVERSATIONS)
+    if source == "sample":
         if not SAMPLE.is_file():
             raise IngestError(f"sample dataset not found: {SAMPLE}")
         imported = parse_csv(
@@ -305,17 +397,50 @@ def _load_source(request: EvaluationRequest) -> list[Conversation]:
             source_ref=SAMPLE.name,
         )
     else:
-        if not (request.text or "").strip():
+        if not (text or "").strip():
             raise IngestError("paste a conversation before running an evaluation")
         imported = parse_text(
-            request.text or "",
+            text or "",
             source_ref="paste",
         )
     if imported.blocked:
         raise IngestError("import blocked: more than 20% of records are invalid")
     if not imported.conversations:
         raise IngestError("no valid conversations in the source")
-    return list(imported.conversations[: request.max_conversations])
+    return list(imported.conversations)
+
+
+def _brief_query(purpose: str | None, context: str | None) -> str | None:
+    """The text relevance ranking reads: the typed purpose plus any attached context file."""
+    parts = [part.strip() for part in (purpose, context) if part and part.strip()]
+    return "\n".join(parts) or None
+
+
+def _request_custom_metrics(
+    request: EvaluationRequest | SourcePreviewRequest,
+) -> tuple[CustomMetric, ...]:
+    """Validate the run-scoped user-defined metrics against the packaged catalogue."""
+    entries = [item.model_dump() for item in request.custom_metrics or []]
+    return parse_custom_metrics(entries, load_catalogue())
+
+
+def _load_source(request: EvaluationRequest) -> list[Conversation]:
+    """The conversations one run will evaluate: source order, or ranked by relevance to the brief."""
+    candidates = _candidate_conversations(
+        source=request.source,
+        upload_id=request.upload_id,
+        text=request.text,
+        platform_agent_id=request.platform_agent_id,
+        platform_from=request.platform_from,
+        platform_to=request.platform_to,
+    )
+    selected = select_conversations(
+        candidates,
+        mode=request.search_mode,
+        purpose=_brief_query(request.purpose, request.context),
+        limit=request.max_conversations,
+    )
+    return [conversation for conversation, _ in selected]
 
 
 def _execute(run_id: str, request: EvaluationRequest, provider: ModelProvider | None) -> None:
@@ -339,6 +464,12 @@ def _execute(run_id: str, request: EvaluationRequest, provider: ModelProvider | 
             provider=usable,
             on_routing=lambda expected: STORE.update(run_id, expected_calls=expected),
             workers=request.concurrency,
+            metric_ids=request.metric_ids,
+            weights=request.weights,
+            purpose=request.purpose,
+            context=request.context,
+            context_name=request.context_name,
+            custom_metrics=_request_custom_metrics(request),
         )
         payload = report.to_dict()
         STORE.update(run_id, status="done", report=payload)
@@ -358,6 +489,22 @@ def _create_run(request: EvaluationRequest) -> Run:
         )
     if request.source == "paste" and not (request.text or "").strip():
         raise ConfigurationError("paste a conversation before running an evaluation")
+    # Reject a bad preference now, synchronously, instead of queueing a run that can only fail.
+    base_catalogue = load_catalogue()
+    custom = parse_custom_metrics(
+        [item.model_dump() for item in request.custom_metrics or []], base_catalogue
+    )
+    catalogue = extend_catalogue(base_catalogue, custom)
+    profile_with_metrics(request.profile, request.metric_ids, catalogue)
+    if request.weights is not None:
+        if len(request.weights) > 64:
+            raise ConfigurationError("too many metric weights; at most 64 are accepted")
+        for metric_id, raw in request.weights.items():
+            if len(str(metric_id)) > 16:
+                raise ConfigurationError(f"unknown metric id {str(metric_id)[:16]!r}")
+            if not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+                raise ConfigurationError(f"weight for {metric_id!r} must be a finite number")
+        normalise_weights(request.weights, catalogue)
 
     upload: UploadedSource | None = None
     if request.source == "upload":
@@ -385,6 +532,7 @@ def _create_run(request: EvaluationRequest) -> Run:
     if request.judge == "llm":
         provider = provider_from_env()
 
+    context_text = (request.context or "").strip() or None
     run = Run(
         id="run-" + uuid.uuid4().hex[:10],
         status="queued",
@@ -396,6 +544,10 @@ def _create_run(request: EvaluationRequest) -> Run:
         agent_id=str(agent["id"]) if agent else None,
         agent_name=str(agent["name"]) if agent else None,
         agent_version=str(agent["version"]) if agent else None,
+        purpose=(request.purpose or "").strip() or None,
+        context_name=((request.context_name or "").strip() or None) if context_text else None,
+        context_text=context_text,
+        search_mode=request.search_mode,
     )
     STORE.add(run)
     thread = threading.Thread(
@@ -597,6 +749,10 @@ def _hydrate_from_ledger(persister: Persister) -> int:
         usage_raw = report.get("judge_usage")
         usage: dict[str, Any] = usage_raw if isinstance(usage_raw, dict) else {}
         calls = int(usage.get("calls") or 0)
+        brief_raw = report.get("brief")
+        brief: dict[str, Any] = brief_raw if isinstance(brief_raw, dict) else {}
+        context_raw = brief.get("context")
+        stored_context: dict[str, Any] = context_raw if isinstance(context_raw, dict) else {}
         STORE.add(
             Run(
                 id=run_id,
@@ -608,6 +764,9 @@ def _hydrate_from_ledger(persister: Persister) -> int:
                 sample_size=len(item.conversations) or int(report.get("sample_size") or 0),
                 expected_calls=calls,
                 calls_made=calls,
+                purpose=str(brief.get("purpose") or "").strip() or None,
+                context_name=str(stored_context.get("name") or "").strip() or None,
+                context_text=str(stored_context.get("text") or "").strip() or None,
                 report=report,
                 masked={
                     conversation.conversation_id: mask(conversation)
@@ -645,6 +804,20 @@ if not STORE.list():
     _seed_demo_run()
 
 app = FastAPI(title="AgentLens prototype", version=__version__)
+
+
+@app.middleware("http")
+async def _console_is_never_stale(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    """The console is edited in place, so a browser must revalidate it, not reuse a cached copy."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.include_router(v1_router)
 
 if STATIC.is_dir():
@@ -757,6 +930,7 @@ def profiles() -> list[dict[str, Any]]:
                 "min_coverage": profile.min_coverage,
                 "min_sample": profile.min_sample,
                 "metrics": len(profile.metrics),
+                "metric_ids": list(profile.metrics),
                 "dimensions": sorted({catalogue.require(item).dimension.value for item in profile.metrics}),
             }
         )
@@ -766,19 +940,249 @@ def profiles() -> list[dict[str, Any]]:
 @app.get("/api/metrics")
 def metrics() -> list[dict[str, Any]]:
     catalogue = load_catalogue()
+    benchmark = benchmark_metric_ids(catalogue)
+    baseline_ids = set(load_baseline(catalogue).all_metric_ids)
     return [
         {
             "id": metric.id,
             "name": metric.name,
+            "definition": metric.definition,
             "dimension": metric.dimension.value,
             "method": metric.method,
             "tier": metric.tier,
             "critical": metric.critical,
             "kpi_only": metric.kpi_only,
             "requires": list(metric.requires),
+            "benchmark": metric.id in benchmark,
+            "baseline": metric.id in baseline_ids,
         }
         for metric in sorted(catalogue.metrics.values(), key=lambda item: item.id)
     ]
+
+
+_METADATA_LABELS: dict[str, str] = {
+    "session_timestamps": "Session timestamps",
+    "retrieved_context": "Retrieved context",
+    "tool_trace": "Tool traces",
+    "user_feedback": "User feedback",
+    "reference": "Reference answer",
+    "latency": "Latency",
+    "tokens": "Token counts",
+    "multi_turn": "Multi-turn conversation",
+    "citations": "Citations",
+    "active": "Active probes",
+    "repeated_trials": "Repeated trials",
+    "expected_tools": "Expected tool sequence",
+}
+
+#: Capabilities a conversation file can actually carry. Probe-only flags (`active`, `repeated_trials`)
+#: are not source metadata, so they are reported as metric reasons rather than in this checklist.
+_METADATA_KEYS: tuple[str, ...] = (
+    "session_timestamps",
+    "retrieved_context",
+    "tool_trace",
+    "user_feedback",
+    "reference",
+    "latency",
+    "tokens",
+    "multi_turn",
+    "citations",
+)
+
+_PREVIEW_CONVERSATIONS = 12
+
+
+def _capabilities_document(capabilities: Capabilities) -> dict[str, bool]:
+    return {
+        "retrieved_context": capabilities.retrieved_context,
+        "tool_trace": capabilities.tool_trace,
+        "user_feedback": capabilities.user_feedback,
+        "session_timestamps": capabilities.session_timestamps,
+        "reference": capabilities.reference,
+        "citations": capabilities.citations,
+        "multi_turn": capabilities.multi_turn,
+        "latency": capabilities.latency,
+        "tokens": capabilities.tokens,
+        "active": capabilities.active or capabilities.mode is Mode.ACTIVE,
+        "repeated_trials": capabilities.repeated_trials,
+        "expected_tools": capabilities.expected_tools,
+    }
+
+
+def _preview_conversation(conversation: Conversation, relevance: float | None) -> dict[str, Any]:
+    return {
+        "conversation_id": conversation.conversation_id,
+        "relevance": relevance,
+        "turns": len(conversation.turns),
+        "agent_id": conversation.agent_id,
+        "intent": conversation.intent,
+        "started_at": conversation.started_at,
+        "preview": [
+            {
+                "index": turn.index,
+                "role": turn.role.value,
+                "text": turn.text[:300],
+                "timestamp": turn.timestamp,
+            }
+            for turn in conversation.turns[:8]
+        ],
+    }
+
+
+@app.post("/api/source/preview")
+def source_preview(request: SourcePreviewRequest) -> dict[str, Any]:
+    """What the run will read, before it runs: selection, preview, metadata check, metric routing.
+
+    No model is called. The routing here is the same function the run uses, so the "not assessable"
+    a person sees before starting is what the report will say afterwards.
+    """
+    base_catalogue = load_catalogue()
+    try:
+        custom = parse_custom_metrics(
+            [item.model_dump() for item in request.custom_metrics or []], base_catalogue
+        )
+        catalogue = extend_catalogue(base_catalogue, custom)
+        profile = profile_with_metrics(request.profile, request.metric_ids, catalogue)
+        if request.metric_ids is None and custom:
+            profile = replace(
+                profile, metrics=profile.metrics + tuple(item.id for item in custom)
+            )
+        candidates = _candidate_conversations(
+            source=request.source,
+            upload_id=request.upload_id,
+            text=request.text,
+            platform_agent_id=request.platform_agent_id,
+            platform_from=request.platform_from,
+            platform_to=request.platform_to,
+        )
+    except (ConfigurationError, IngestError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    chosen = select_conversations(
+        candidates,
+        mode=request.search_mode,
+        purpose=_brief_query(request.purpose, request.context),
+        limit=request.max_conversations,
+    )
+    selected = [conversation for conversation, _ in chosen]
+    baseline = load_baseline(catalogue)
+    capabilities = Capabilities.from_conversations(selected, mode=Mode.PASSIVE)
+    routing = route(profile=profile, baseline=baseline, catalogue=catalogue, capabilities=capabilities)
+
+    profile_ids = set(profile.metrics)
+    baseline_ids = set(baseline.all_metric_ids)
+    custom_ids = {item.id for item in custom}
+    scope: list[dict[str, Any]] = []
+    not_assessable: list[dict[str, Any]] = []
+    for decision in routing.decisions:
+        metric = catalogue.require(decision.metric_id)
+        scope.append(
+            {
+                "metric_id": metric.id,
+                "name": metric.name,
+                "definition": metric.definition,
+                "dimension": metric.dimension.value,
+                "dimension_label": DIMENSION_LABELS[metric.dimension],
+                "method": metric.method,
+                "tier": metric.tier,
+                "critical": metric.critical,
+                "kpi_only": metric.kpi_only,
+                "requires": list(metric.requires),
+                "status": decision.status.value,
+                "reason": decision.reason,
+                "in_profile": metric.id in profile_ids,
+                "baseline": metric.id in baseline_ids,
+                "custom": metric.id in custom_ids,
+            }
+        )
+        if decision.status is Status.NOT_ASSESSABLE:
+            missing = [key for key in metric.requires if not capabilities.has(key)]
+            conditional = baseline.conditional.get(metric.id)
+            if conditional is not None and not capabilities.has(conditional):
+                missing.append(conditional)
+            missing = list(dict.fromkeys(missing))
+            not_assessable.append(
+                {
+                    "metric_id": metric.id,
+                    "name": metric.name,
+                    "reason": decision.reason,
+                    "missing": missing,
+                }
+            )
+
+    metadata: list[dict[str, Any]] = []
+    for key in _METADATA_KEYS:
+        required_by = [
+            decision.metric_id
+            for decision in routing.decisions
+            if key in catalogue.require(decision.metric_id).requires
+            or baseline.conditional.get(decision.metric_id) == key
+        ]
+        metadata.append(
+            {
+                "key": key,
+                "label": _METADATA_LABELS[key],
+                "present": capabilities.has(key),
+                "required_by": required_by,
+                "blocking": [
+                    decision.metric_id
+                    for decision in routing.decisions
+                    if decision.status is Status.NOT_ASSESSABLE
+                    and (
+                        key in catalogue.require(decision.metric_id).requires
+                        or baseline.conditional.get(decision.metric_id) == key
+                    )
+                    and not capabilities.has(key)
+                ],
+            }
+        )
+
+    name = "Pasted text"
+    warnings: list[str] = []
+    if request.source == "upload":
+        entry = _upload(request.upload_id)
+        name = entry.name if entry is not None else "Uploaded file"
+        warnings = list(entry.warnings) if entry is not None else []
+    elif request.source == "platform":
+        name = str(platform_agent(request.platform_agent_id)["name"])
+    elif request.source == "sample":
+        name = SAMPLE.name
+
+    context_echo = (request.context or "").strip()
+    return {
+        "source": request.source,
+        "name": name,
+        "available": len(candidates),
+        "selected": len(selected),
+        "search_mode": request.search_mode,
+        "purpose": (request.purpose or "").strip() or None,
+        "context": (
+            {"name": request.context_name, "chars": len(context_echo)} if context_echo else None
+        ),
+        "profile": {
+            "id": profile.id,
+            "name": profile.name,
+            "version": profile.version,
+            "threshold": profile.threshold,
+            "min_coverage": profile.min_coverage,
+            "min_sample": profile.min_sample,
+        },
+        "conversations": [
+            _preview_conversation(conversation, relevance)
+            for conversation, relevance in chosen[:_PREVIEW_CONVERSATIONS]
+        ],
+        "capabilities": _capabilities_document(capabilities),
+        "metadata": metadata,
+        "not_assessable": not_assessable,
+        "scope": scope,
+        "routing": {
+            "applicable": len(routing.applicable_ids),
+            "not_assessable": len(routing.not_assessable),
+            "kpi_only": len(routing.kpi_only),
+            "judge_families": list(routing.judge_families),
+        },
+        "warnings": warnings,
+    }
 
 
 @app.get("/api/evaluations")
@@ -852,6 +1256,74 @@ def create_upload(request: UploadRequest) -> dict[str, Any]:
     except (IngestError, ConfigurationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return entry.summary()
+
+
+@app.post("/api/context/extract")
+def extract_context_file(request: ContextFileRequest) -> dict[str, Any]:
+    """Extract the text of a brief attachment (PDF, DOCX, TXT or MD) before a run.
+
+    The text is masked here and bounded to CONTEXT_MAX_CHARS. The console sends the masked text
+    back with the preview and the evaluation, so the same knowledge ranks conversations, is read
+    by the judges and grounds Ask AgentLens. Nothing is stored on the server by this call.
+    """
+    suffix = Path(request.name).suffix.lower()
+    if suffix == ".doc":
+        raise HTTPException(
+            status_code=415,
+            detail="legacy .doc files cannot be read; save the document as .docx and try again",
+        )
+    if suffix not in CONTEXT_SUFFIXES:
+        raise HTTPException(
+            status_code=415,
+            detail=(
+                f"{suffix or 'this file type'} is not accepted as context; "
+                "use a PDF, Word (.docx), TXT or MD file"
+            ),
+        )
+    limits = Limits()
+    try:
+        if suffix in BINARY_CONTEXT_SUFFIXES:
+            if not request.data_base64:
+                raise HTTPException(
+                    status_code=400, detail=f"send {suffix} files as base64 data, not text"
+                )
+            try:
+                data = base64.b64decode(request.data_base64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(
+                    status_code=400, detail="the uploaded file is not valid base64"
+                ) from exc
+            document = decode_document(data, name=request.name, limits=limits).document
+        else:
+            document = decode_text(request.text, name=request.name, limits=limits)
+    except IngestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    extracted = document.plain_text()
+    if not extracted.strip():
+        reason = " ".join(document.warnings) or f"{request.name} contains no extractable text"
+        raise HTTPException(status_code=400, detail=reason)
+
+    masked_text, _analysis, counts = mask_text(extracted)
+    truncated = len(masked_text) > CONTEXT_MAX_CHARS
+    if truncated:
+        masked_text = masked_text[:CONTEXT_MAX_CHARS].rstrip()
+    warnings = list(document.warnings)
+    if truncated:
+        warnings.append(
+            f"only the first {CONTEXT_MAX_CHARS:,} characters of the extracted text are kept"
+        )
+    return {
+        "name": Path(request.name).name,
+        "format": document.format,
+        "chars": len(masked_text),
+        "words": len(masked_text.split()),
+        "text": masked_text,
+        "truncated": truncated,
+        "pii_masked": sum(counts.values()),
+        "warnings": warnings,
+        "pages": document.pages,
+    }
 
 
 @app.post("/api/inspect/file")
@@ -982,6 +1454,51 @@ def evaluation_report(run_id: str) -> dict[str, Any]:
     if run.status != "done" or run.report is None:
         raise HTTPException(status_code=409, detail=f"run is {run.status}")
     return run.report
+
+
+@app.get("/api/evaluations/{run_id}/recommendations")
+def evaluation_recommendations(run_id: str) -> dict[str, Any]:
+    """Per-metric explanation, verified evidence and the missing-metadata disclaimer for one run."""
+    run = STORE.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    if run.report is None:
+        raise HTTPException(status_code=409, detail=f"run is {run.status}")
+    return build_recommendations(run.report)
+
+
+@app.post("/api/evaluations/{run_id}/ask")
+def ask_agent(run_id: str, request: AskRequest) -> dict[str, Any]:
+    """Answer a question about one finished run from that run's own report. Never edits a score."""
+    run = STORE.get(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="run not found")
+    if run.report is None:
+        raise HTTPException(status_code=409, detail=f"run is {run.status}")
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="ask a question about this run")
+    try:
+        provider = provider_from_env()
+    except ConfigurationError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Ask AgentLens needs the live model endpoint: {exc}",
+        ) from exc
+    recommendations = build_recommendations(run.report)
+    context = build_context(
+        run.report,
+        purpose=run.purpose,
+        context=run.context_text,
+        recommendations=recommendations,
+    )
+    try:
+        answer = answer_question(provider, question=question, context=context)
+    except ProviderError as exc:
+        raise HTTPException(status_code=502, detail=f"the model call failed: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"run_id": run.id, "answer": answer}
 
 
 @app.get("/api/evaluations/{run_id}/conversations")

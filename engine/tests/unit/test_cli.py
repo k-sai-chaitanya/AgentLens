@@ -491,6 +491,9 @@ def test_evaluate_concurrency_does_not_change_the_report(capsys: pytest.CaptureF
     assert main(["evaluate", str(GOLDEN), "--json", "--concurrency", "4"]) == 4
     concurrent = json.loads(capsys.readouterr().out)
 
+    # created_at is the wall clock of each invocation; the report itself must be byte-identical.
+    serial.pop("created_at")
+    concurrent.pop("created_at")
     assert serial == concurrent
 
 

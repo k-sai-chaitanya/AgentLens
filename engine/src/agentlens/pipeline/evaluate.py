@@ -19,20 +19,23 @@ Rules enforced here and nowhere else:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
-from agentlens.domain.config import Baseline, Catalogue, Metric, Profile
+from agentlens.domain.config import Baseline, Catalogue, ConfigurationError, Metric, Profile
 from agentlens.domain.conversation import Conversation
+from agentlens.domain.custom import CustomMetric, extend_catalogue, extend_rubrics
 from agentlens.domain.evidence import VerifiedCitation, all_verified, verify_citations
 from agentlens.domain.rubric import RubricSet
 from agentlens.domain.scoring import ScoreResult, round_half_up, score
 from agentlens.domain.verdict import VerdictResult, decide
 from agentlens.domain.versions import content_hash
-from agentlens.ingest.mask import MaskedConversation, mask
+from agentlens.ingest.mask import MaskedConversation, mask, mask_text
 from agentlens.ingest.normalize import content_hash as conversation_hash
 from agentlens.judges.base import (
     Finding,
@@ -152,6 +155,8 @@ class MetricSummary:
     critical: bool
     confirmed_failures: int
     reasons: tuple[str, ...]
+    #: Preference weight inside the metric's own dimension. 1.0 is the equal-weight default.
+    weight: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,9 +254,14 @@ class EvaluationReport:
     judge_calls: JudgeCallSummary
     evidence: EvidenceSummary
     judge_usage: ProviderUsage | None
+    #: The masked brief the judges read (stated purpose and attached context), when one was given.
+    brief: Mapping[str, Any] | None = None
+    #: User-defined metrics added to this run. Part of the run identity through the profile and
+    #: rubric hash; recorded so recommendations and post-restart reads keep their definition.
+    custom_metrics: tuple[CustomMetric, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        document: dict[str, object] = {
             "run_key": self.run_key,
             "created_at": self.created_at,
             "profile": {
@@ -301,6 +311,7 @@ class EvaluationReport:
                     "confidence": round(item.confidence, 3),
                     "critical": item.critical,
                     "confirmed_failures": item.confirmed_failures,
+                    "weight": round(item.weight, 4),
                     "reasons": list(item.reasons),
                 }
                 for item in self.metrics
@@ -320,6 +331,11 @@ class EvaluationReport:
                 for item in self.conversations
             ],
         }
+        if self.brief:
+            document["brief"] = dict(self.brief)
+        if self.custom_metrics:
+            document["custom_metrics"] = [item.to_dict() for item in self.custom_metrics]
+        return document
 
 
 def _judgement_digest(conversations: Sequence[ConversationResult]) -> str:
@@ -363,6 +379,87 @@ def _judgement_digest(conversations: Sequence[ConversationResult]) -> str:
     return content_hash({"results": payload})
 
 
+def normalise_weights(
+    weights: Mapping[str, float] | None, catalogue: Catalogue
+) -> dict[str, float] | None:
+    """Validate preference weights and drop the defaults (1.0).
+
+    Returns None when no metric weighs anything other than 1.0, so a run without preferences keeps
+    the exact run key it had before per-metric weights existed.
+    """
+    if weights is None:
+        return None
+    cleaned: dict[str, float] = {}
+    for metric_id, raw in weights.items():
+        catalogue.require(str(metric_id))
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(
+                f"weight for {metric_id!r} must be a positive number, got {raw!r}"
+            ) from exc
+        if not math.isfinite(value) or value <= 0 or value > 100:
+            raise ConfigurationError(
+                f"weight for {metric_id!r} must be between 0 and 100, got {raw!r}"
+            )
+        if value != 1.0:
+            cleaned[str(metric_id)] = value
+    return cleaned or None
+
+
+#: Bounds for the judge-facing brief: the stated purpose is short by nature, an attached context
+#: document is clipped so the prompt stays bounded whatever was uploaded (the full masked text is
+#: still kept in the report for Ask AgentLens).
+MAX_PURPOSE_CHARS = 1200
+MAX_BRIEF_CONTEXT_CHARS = 6000
+
+
+def _clip_text(text: str, limit: int) -> str:
+    value = text.strip()
+    return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
+
+
+def _prepare_brief(
+    purpose: str | None, context: str | None, context_name: str | None
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Mask the brief and turn it into the judge block and the report's stored brief document.
+
+    The purpose and the attached context file are the knowledge a run is read against: the judge
+    block is what every LLM judge receives (bounded, masked), the returned document is stored in
+    the report and made available to Ask AgentLens. Evidence rules are unchanged: the brief is
+    background, never a citation.
+    """
+    purpose_text = (purpose or "").strip()
+    context_text = (context or "").strip()
+    if not purpose_text and not context_text:
+        return None, None
+
+    parts: list[str] = []
+    document: dict[str, Any] = {}
+    if purpose_text:
+        _purpose_display, purpose_analysis, _purpose_counts = mask_text(purpose_text)
+        document["purpose"] = purpose_text
+        parts.append(
+            "Stated purpose for these conversations:\n"
+            + _clip_text(purpose_analysis, MAX_PURPOSE_CHARS)
+        )
+    if context_text:
+        context_display, context_analysis, context_counts = mask_text(context_text)
+        document["context"] = {
+            "name": context_name or None,
+            "chars": len(context_display),
+            "pii_masked": sum(context_counts.values()),
+            "text": context_display,
+        }
+        parts.append(
+            "Reference context supplied with the brief:\n"
+            + _clip_text(context_analysis, MAX_BRIEF_CONTEXT_CHARS)
+        )
+    block = "\n\n".join(parts)
+    document["digest"] = content_hash({"brief": block})
+    return block, document
+
+
 def _run_key(
     *,
     profile: Profile,
@@ -372,6 +469,8 @@ def _run_key(
     conversations: Sequence[Conversation],
     usage: ProviderUsage | None = None,
     judgement: str | None = None,
+    weights: Mapping[str, float] | None = None,
+    brief_digest: str | None = None,
 ) -> str:
     judge: dict[str, object] = {"name": judge_name, "panel": dict(sorted(panel.items()))}
     if usage is not None:
@@ -393,6 +492,12 @@ def _run_key(
         "judge": judge,
         "conversations": [conversation_hash(item) for item in conversations],
     }
+    if weights:
+        # A preference weight changes the arithmetic, so it must change the identity of the run.
+        payload["weights"] = {metric_id: weights[metric_id] for metric_id in sorted(weights)}
+    if brief_digest:
+        # The judges read the brief, so two different briefs are never the same run.
+        payload["brief"] = brief_digest
     if judgement is not None:
         payload["judgement"] = judgement
     return content_hash(payload)
@@ -435,6 +540,7 @@ def _evaluate_conversation(
     catalogue: Catalogue,
     applicable_ids: Sequence[str],
     panel: Mapping[str, Judge],
+    weights: Mapping[str, float] | None = None,
 ) -> tuple[ConversationResult, tuple[JudgeFailure, ...], tuple[JudgeCall, ...]]:
     deterministic = deterministic_findings(masked, catalogue, applicable_ids)
 
@@ -543,7 +649,7 @@ def _evaluate_conversation(
         records.append(chosen)
 
     scored_values = {record.metric_id: record.normalised for record in records}
-    conversation_score = score(scored_values).overall if scored_values else None
+    conversation_score = score(scored_values, weights=weights).overall if scored_values else None
 
     return (
         ConversationResult(
@@ -564,6 +670,7 @@ def _summaries(
     routing: RoutingResult,
     catalogue: Catalogue,
     conversations: Sequence[ConversationResult],
+    weights: Mapping[str, float] | None = None,
 ) -> tuple[MetricSummary, ...]:
     by_metric: dict[str, list[FindingRecord]] = {}
     missing_by_metric: dict[str, list[str]] = {}
@@ -591,6 +698,7 @@ def _summaries(
                     critical=metric.critical,
                     confirmed_failures=0,
                     reasons=(decision.reason,),
+                    weight=weights.get(metric.id, 1.0) if weights else 1.0,
                 )
             )
             continue
@@ -610,6 +718,7 @@ def _summaries(
                     critical=metric.critical,
                     confirmed_failures=sum(1 for record in records if record.confirmed_critical),
                     reasons=(),
+                    weight=weights.get(metric.id, 1.0) if weights else 1.0,
                 )
             )
             continue
@@ -630,6 +739,7 @@ def _summaries(
                 critical=metric.critical,
                 confirmed_failures=0,
                 reasons=reasons,
+                weight=weights.get(metric.id, 1.0) if weights else 1.0,
             )
         )
     return tuple(summaries)
@@ -648,15 +758,33 @@ def evaluate(
     mode: Mode = Mode.PASSIVE,
     created_at: datetime | None = None,
     workers: int = DEFAULT_WORKERS,
+    weights: Mapping[str, float] | None = None,
+    purpose: str | None = None,
+    context: str | None = None,
+    context_name: str | None = None,
+    custom_metrics: Sequence[CustomMetric] = (),
 ) -> EvaluationReport:
     """Evaluate conversations and return a complete report.
 
     Conversations are judged up to `workers` at a time; the report is assembled in input order, so
     the same input and the same judge output produce the same report whatever the concurrency.
 
+    `weights` are optional per-metric preference weights (1.0 when absent). They only change how a
+    metric counts inside its own dimension; dimension weights, coverage and the verdict rules are
+    untouched.
+
+    `custom_metrics` are user-defined metrics scoped to this run. They are added to the catalogue
+    and rubric set here (the caller's profile must already name their ids), scored by the LLM
+    judge on the same anchored 0-4 scale and recorded in the report; they do not change the package.
+
+    `purpose` and `context` are the optional brief (typed purpose plus the text of an attached
+    context file). They are masked here, read by the LLM judges as background for the whole run,
+    stored in the report under `brief` for later reads, and folded into the run key — they are
+    never evidence, so a citation still has to come from a conversation turn.
+
     Raises:
-        ValueError: for an empty sample, a worker count below one, or a mode this build does not
-            implement.
+        ValueError: for an empty sample, a worker count below one, a mode this build does not
+            implement, or an invalid preference weight.
         JudgeError: when the panel cannot be built (unknown judge, missing rubric or provider).
     """
     if not conversations:
@@ -665,6 +793,12 @@ def evaluate(
         raise ValueError("only passive evaluation is implemented in this build")
     if workers < 1:
         raise ValueError(f"workers must be at least 1, got {workers}")
+    if custom_metrics:
+        catalogue = extend_catalogue(catalogue, custom_metrics)
+        rubrics = extend_rubrics(rubrics, custom_metrics)
+    preference = normalise_weights(weights, catalogue)
+    judge_brief, brief_document = _prepare_brief(purpose, context, context_name)
+    brief_digest = str(brief_document["digest"]) if brief_document is not None else None
 
     # Snapshot before the first call so a calibration that reuses one provider still reports this
     # run's tokens and latency, not the cumulative total.
@@ -695,6 +829,7 @@ def evaluate(
         judge_name=judge_name,
         provider=provider,
         skip_without_context=provider is not None,
+        brief=judge_brief,
     )
     required = set(grouped)
     provided = set(active_panel)
@@ -733,6 +868,7 @@ def evaluate(
             catalogue=catalogue,
             applicable_ids=routing.applicable_ids,
             panel=active_panel,
+            weights=preference,
         )
 
     if workers > 1 and len(prepared) > 1:
@@ -759,13 +895,15 @@ def evaluate(
         valid=sum(1 for finding in judge_findings if finding.evidence_verified),
     )
 
-    metrics = _summaries(routing=routing, catalogue=catalogue, conversations=results)
+    metrics = _summaries(
+        routing=routing, catalogue=catalogue, conversations=results, weights=preference
+    )
     scored_values: dict[str, float] = {}
     for item in metrics:
         if item.score is not None:
             scored_values[item.metric_id] = item.score
     scores = (
-        score(scored_values)
+        score(scored_values, weights=preference)
         if scored_values
         else ScoreResult(overall=0.0, coverage_pct=0, dimensions=())
     )
@@ -805,6 +943,8 @@ def evaluate(
             conversations=conversations,
             usage=judge_usage,
             judgement=_judgement_digest(results),
+            weights=preference,
+            brief_digest=brief_digest,
         ),
         created_at=(created_at or datetime.now(UTC)).isoformat(timespec="seconds"),
         profile_id=profile.id,
@@ -832,6 +972,8 @@ def evaluate(
         judge_calls=call_summary,
         evidence=evidence,
         judge_usage=judge_usage,
+        brief=brief_document,
+        custom_metrics=tuple(custom_metrics),
     )
 
 
@@ -851,4 +993,5 @@ __all__ = [
     "MetricSummary",
     "MissingMetric",
     "evaluate",
+    "normalise_weights",
 ]

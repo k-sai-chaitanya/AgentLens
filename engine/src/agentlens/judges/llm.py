@@ -62,8 +62,15 @@ def build_prompt(
     metrics: Sequence[Metric],
     rubrics: RubricSet,
     masked: MaskedConversation,
+    *,
+    brief: str | None = None,
 ) -> str:
-    """Build the user prompt for one family and one conversation."""
+    """Build the user prompt for one family and one conversation.
+
+    `brief` is the masked, bounded evaluation brief (the stated purpose and any attached context
+    file). It explains the domain and intent the judge should read the conversation against; it is
+    never evidence, so citations must still come from the conversation turns.
+    """
     metric_block = "\n\n".join(_format_metric(metric, rubrics) for metric in metrics)
     conversation = "\n".join(
         f"{turn.index} | {turn.role} | {turn.analysis_text}" for turn in masked.turns
@@ -79,8 +86,16 @@ def build_prompt(
         '"rationale":"One or two sentences citing the turn.","evidence":'
         '[{"turn":1,"quote":"exact text copied from turn 1"}]}]}'
     )
+    brief_block = (
+        "EVALUATION BRIEF (context supplied by the evaluator: use it to understand the domain and "
+        "intent, never as evidence — citations and scores still come from the conversation turns)\n"
+        f"{brief}\n\n"
+        if brief
+        else ""
+    )
     return (
         f"METRICS\n{metric_block}\n\n"
+        f"{brief_block}"
         f"CONVERSATION (turn | role | text)\n{conversation}\n\n"
         f"RETRIEVED CONTEXT\n{context}\n\n"
         f"OUTPUT\n{example}\n\n{_OUTPUT_RULES}"
@@ -212,6 +227,7 @@ class LLMJudge:
         metrics: Sequence[Metric],
         rubrics: RubricSet,
         provider: ModelProvider,
+        brief: str | None = None,
     ) -> None:
         if not metrics:
             raise ValueError(f"judge {family!r} needs at least one metric")
@@ -224,9 +240,10 @@ class LLMJudge:
         self._metrics = tuple(metrics)
         self._rubrics = rubrics
         self._provider = provider
+        self._brief = brief
 
     def evaluate(self, masked: MaskedConversation) -> tuple[Finding, ...]:
-        prompt = build_prompt(self._metrics, self._rubrics, masked)
+        prompt = build_prompt(self._metrics, self._rubrics, masked, brief=self._brief)
         response = self._provider.complete(system=SYSTEM_PROMPT, prompt=prompt)
         if not response.strip():
             raise JudgeError(f"{self.family} judge returned an empty response")
