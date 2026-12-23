@@ -452,8 +452,10 @@ class _AskProvider:
 
     def __init__(self) -> None:
         self.prompts: list[str] = []
+        self.systems: list[str] = []
 
     def complete(self, *, system: str, prompt: str) -> str:
+        self.systems.append(system)
         self.prompts.append(prompt)
         return "BO-01 scored low because the assistant never offered an alternative."
 
@@ -475,7 +477,13 @@ def test_ask_endpoint_answers_from_the_run_report(monkeypatch: pytest.MonkeyPatc
     summary = _wait_for(response.json()["id"])
     assert summary["status"] == "done"
     provider = _AskProvider()
-    monkeypatch.setattr("agentlens.api.app.provider_from_env", lambda: provider)
+    calls: list[dict[str, object]] = []
+
+    def _build(**kwargs: object) -> _AskProvider:
+        calls.append(kwargs)
+        return provider
+
+    monkeypatch.setattr("agentlens.api.app.provider_from_env", _build)
 
     answer = CLIENT.post(
         f"/api/evaluations/{summary['id']}/ask",
@@ -484,12 +492,17 @@ def test_ask_endpoint_answers_from_the_run_report(monkeypatch: pytest.MonkeyPatc
 
     assert answer.status_code == 200
     assert answer.json()["answer"].startswith("BO-01 scored low")
+    assert calls == [{"json_mode": False}], "the companion answers plain text, not JSON"
     prompt = provider.prompts[0]
     assert "Why did BO-01 score low?" in prompt
     assert "Overall score" in prompt
     assert "BO-01" in prompt
     assert "password reset conversations" in prompt
     assert "NOT EVALUATED" in prompt
+    assert "AGENTLENS GUIDE" in prompt
+    assert "RUN HISTORY" in prompt
+    assert f"run {summary['id']} (this run)" in prompt
+    assert "outside knowledge" in provider.systems[0]
 
 
 def test_ask_endpoint_fails_closed_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -500,7 +513,7 @@ def test_ask_endpoint_fails_closed_without_a_model(monkeypatch: pytest.MonkeyPat
     summary = _wait_for(response.json()["id"])
     assert summary["status"] == "done"
 
-    def _missing() -> None:
+    def _missing(**kwargs: object) -> None:
         raise ConfigurationError("AGENTLENS_MODEL_BASE_URL is not set")
 
     monkeypatch.setattr("agentlens.api.app.provider_from_env", _missing)

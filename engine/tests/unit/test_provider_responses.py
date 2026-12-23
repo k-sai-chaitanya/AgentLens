@@ -84,6 +84,21 @@ def test_the_request_uses_instructions_input_and_max_output_tokens() -> None:
     assert "api-version=2025-04-01-preview" in seen["query"]
 
 
+def test_json_mode_can_be_overridden_for_plain_text_answers() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"output": [{"type": "output_text", "text": "plain answer"}]})
+
+    provider = provider_from_env(env=ENV, transport=httpx.MockTransport(handler), json_mode=False)
+
+    assert provider.complete(system="s", prompt="p") == "plain answer"
+    body = seen["body"]
+    assert isinstance(body, dict)
+    assert "text" not in body
+
+
 def test_a_resource_root_appends_the_responses_path() -> None:
     env = dict(ENV)
     env["AGENTLENS_MODEL_BASE_URL"] = "https://example.cognitiveservices.azure.com"

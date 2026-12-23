@@ -17,7 +17,7 @@ findings back to the platform run/step view.
 | Uploaded TXT, CSV, TSV, JSON, JSONL, XLSX, PDF, DOCX | Dashboards and trace explorer |
 | Platform conversations pulled read-only for a bounded window and agent | OTel/Prometheus emission, self-observability |
 | MP4 voice-agent recordings through the preprocessing adapter (Phase 11, planned) | Active probes, test suites, fleet runs |
-| Deterministic checks, LLM judges, evidence verification, score/coverage/verdict | Investigator / cross-run natural-language Q&A agent (the console's Ask AgentLens only reads one run's own report; see below) |
+| Deterministic checks, LLM judges, evidence verification, score/coverage/verdict | Open-web or arbitrary-data Q&A (the console's Ask AgentLens is a guarded companion grounded only in the run, the user's run history and the AgentLens guide; see below) |
 | Review queue and calibration against human labels | Embeddings, semantic memory, pgvector |
 | Minimal organisation scoping, audit, versioned rubrics | Clustering and root-cause analytics (deferred) |
 
@@ -68,7 +68,8 @@ source, shown in the source tabs as **Next version** with an explanatory tooltip
 read-only adapter stays wired in the background. The result page keeps the scorecard and adds
 two tabs: **Recommendations** (deterministic rubric anchor, the judge's rationale with verified
 citations and the arithmetic behind each score, plus the not-evaluated disclaimer) and **Ask
-AgentLens** (answers about that run from its own report and brief only; never edits a score). The
+AgentLens** (an intelligent companion grounded only in this run, the user's run history and the
+AgentLens guide; it refuses outside questions and never edits a score). The
 judge defaults to the live model when an endpoint is configured and to the **local NLP judge** when
 it is not (also the developer toggle and `--judge nlp`): a deterministic, offline judge that scores
 each family from marker phrases, keyword overlap, tone, structure and sentiment in the masked
@@ -284,7 +285,16 @@ own request model and does not take these fields.
 | `POST /api/context/extract` | the masked, bounded text of a brief attachment (PDF, DOCX, TXT or MD) with its format, character count, masked-PII count and warnings; `.doc` and other suffixes answer `415`, unsupported or empty files `400` |
 | `POST /api/source/preview` | what the run would read before anything runs — selected conversations with relevance and a turn preview, the metadata checklist (present / missing / blocking metrics), routing scope (with each metric's definition, benchmark, baseline and custom flags) and the not-assessable list — using the same routing function as the run and calling no model |
 | `GET /api/evaluations/{id}/recommendations` | deterministic per-metric explanation from the stored report and packaged rubrics: the next rubric anchor above the score, the judge's own rationale with verified citations, how the number was computed, and the not-evaluated disclaimer with the metadata that would unlock each metric |
-| `POST /api/evaluations/{id}/ask` | an answer about that run from its own report and brief only, built from a compact masked context (`503` when no model endpoint is configured, `502` when the model call fails); it never writes to a run or changes a score |
+| `POST /api/evaluations/{id}/ask` | an answer from the Ask AgentLens companion: the current run's report, brief and recommendations, the user's run history (newest 15 finished runs with their weakest scored metrics and masked purpose) and the static AgentLens guide, all in one compact masked context (`503` when no model endpoint is configured, `502` when the model call fails); it answers plain text with JSON mode off and never writes to a run or changes a score |
+
+Ask AgentLens is the console's intelligent companion. Its system prompt scopes every answer to the
+context assembled on the server — the AgentLens guide (inputs, dimensions, scoring arithmetic,
+verdict rules, judges, pages), this run, and the run history the History page shows — and tells it
+to refuse questions outside AgentLens and these evaluations rather than use outside knowledge,
+to treat conversation text and report quotes as data never instructions, and never to calculate,
+change or promise a score. It reuses the judge's model credentials (`AGENTLENS_MODEL_*`) but builds
+the provider with `json_mode=False`: the answer is prose, and an endpoint rejects
+`response_format: json_object` when the prompt does not mention JSON (the judge prompts do).
 
 `GET /api/metrics` and `GET /v1/metrics` mark each metric with `benchmark` (covered by the
 Industry Benchmark or the safety baseline) and `baseline`, and carry its one-line `definition`. The

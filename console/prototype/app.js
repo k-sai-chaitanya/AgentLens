@@ -2385,8 +2385,11 @@ function askSuggestions(summary, report, recommendations) {
   suggestions.push('What should I improve first in these conversations?');
   const blocked = ((recommendations && recommendations.disclaimer) || []).map((item) => item.metric_id);
   if (blocked.length) suggestions.push('Which metrics were not evaluated and why?');
+  const historyCount = (Array.isArray(state.runs) ? state.runs : []).filter((run) => run && run.status === 'done').length;
+  if (historyCount > 1) suggestions.push('Compare this run with my previous runs — what changed?');
+  suggestions.push('How are the overall score, coverage and verdict computed?');
   suggestions.push('How do I make the next conversations score higher?');
-  return suggestions.slice(0, 4);
+  return suggestions.slice(0, 5);
 }
 
 function askTab(route, summary, report, recommendations) {
@@ -2396,24 +2399,24 @@ function askTab(route, summary, report, recommendations) {
   const disabled = pending || !configured;
   return `<section class="panel ask-panel">
     <div class="panel-head">
-      <div><h2>Ask AgentLens</h2><p>Ask about the scores in this run, the evidence behind them, or how to improve these conversations. Answers use this run’s report only and never change a score.</p></div>
+      <div><h2>Ask AgentLens</h2><p>Your AgentLens companion: ask about this run’s scores and evidence, your run history and past evaluations, or how AgentLens works. Answers are grounded in this run’s report, your history and the AgentLens guide — never outside data, and never a changed score.</p></div>
       <span class="pill ${configured ? 'ok' : 'amber'}">${configured ? esc(state.config.deployment) : 'model not configured'}</span>
     </div>
     <div class="ask-log" id="askLog" aria-live="polite">
       ${chat.length ? chat.map((message) => message.role === 'user'
         ? `<div class="ask-msg user"><span class="ask-who">You</span><p>${esc(message.text)}</p></div>`
-        : `<div class="ask-msg agent ${message.error ? 'bad' : ''}"><span class="ask-who">${icon('bot')} AgentLens</span>${message.pending ? '<p class="thinking"><span class="spinner sm" aria-hidden="true"></span>Reading the run report…</p>' : `<p>${esc(message.text)}</p>`}</div>`).join('')
-        : `<div class="ask-empty"><span class="empty-orb" aria-hidden="true"></span><p>No questions yet. Try one of the prompts below — AgentLens answers from this run’s scores, findings and verified citations.</p></div>`}
+        : `<div class="ask-msg agent ${message.error ? 'bad' : ''}"><span class="ask-who">${icon('bot')} AgentLens</span>${message.pending ? '<p class="thinking"><span class="spinner sm" aria-hidden="true"></span>Reading this run, your history and the AgentLens guide…</p>' : `<p>${esc(message.text)}</p>`}</div>`).join('')
+        : `<div class="ask-empty"><span class="empty-orb" aria-hidden="true"></span><p>No questions yet. Ask about this run, your run history, or how AgentLens works — try one of the prompts below.</p></div>`}
     </div>
     <div class="chips ask-sug">
       ${askSuggestions(summary, report, recommendations).map((text) => `<button type="button" class="chip-btn" data-ask="${esc(text)}" ${disabled ? 'disabled' : ''}>${esc(text)}</button>`).join('')}
     </div>
     <form class="ask-bar" id="askForm" autocomplete="off">
-      <label class="sr-only" for="askInput">Ask AgentLens about this run</label>
-      <input id="askInput" type="text" maxlength="2000" placeholder="${configured ? 'Ask about this run’s scores or how to improve…' : 'Configure the model endpoint to ask questions'}" ${disabled ? 'disabled' : ''}>
+      <label class="sr-only" for="askInput">Ask AgentLens about this run, your history or AgentLens</label>
+      <input id="askInput" type="text" maxlength="2000" placeholder="${configured ? 'Ask about this run, your history, or how AgentLens works…' : 'Configure the model endpoint to ask questions'}" ${disabled ? 'disabled' : ''}>
       <button class="btn sm" type="submit" ${disabled ? 'disabled' : ''}>${icon('send')} Ask</button>
     </form>
-    ${configured ? '<p class="note">Answers are grounded in this run’s report. The model reads scores, rationales and verified quotes — it cannot change them.</p>' : '<p class="note">Ask AgentLens needs the live model endpoint configured on the server (AGENTLENS_MODEL_*). Without it there is no answer, rather than an invented one.</p>'}
+    ${configured ? '<p class="note">Answers are grounded in this run’s report, your run history and the AgentLens guide. The model reads scores, rationales and verified quotes — it never uses outside data or changes a score.</p>' : '<p class="note">Ask AgentLens needs the live model endpoint configured on the server (AGENTLENS_MODEL_*). Without it there is no answer, rather than an invented one.</p>'}
   </section>`;
 }
 

@@ -1467,9 +1467,50 @@ def evaluation_recommendations(run_id: str) -> dict[str, Any]:
     return build_recommendations(run.report)
 
 
+#: Runs included as companion context: the same newest-first list the History page shows.
+ASK_HISTORY_LIMIT = 15
+
+
+def _history_for_ask(limit: int = ASK_HISTORY_LIMIT) -> list[dict[str, Any]]:
+    """Finished runs in this store, newest first, each with its weakest scored metrics."""
+    history: list[dict[str, Any]] = []
+    for candidate in STORE.list():
+        report = candidate.report
+        if candidate.status != "done" or report is None:
+            continue
+        summary = candidate.summary()
+        scored = [
+            item
+            for item in (report.get("metrics") or [])
+            if isinstance(item, dict)
+            and item.get("status") == "scored"
+            and isinstance(item.get("score"), (int, float))
+        ]
+        scored.sort(key=lambda item: (float(item["score"]), str(item.get("metric_id") or "")))
+        summary["weakest"] = [
+            {
+                "metric_id": item.get("metric_id"),
+                "name": item.get("name"),
+                "score": item.get("score"),
+            }
+            for item in scored[:3]
+        ]
+        history.append(summary)
+        if len(history) >= limit:
+            break
+    return history
+
+
 @app.post("/api/evaluations/{run_id}/ask")
 def ask_agent(run_id: str, request: AskRequest) -> dict[str, Any]:
-    """Answer a question about one finished run from that run's own report. Never edits a score."""
+    """Ask AgentLens about this run, the AgentLens guide or the user's run history.
+
+    Same model credentials as the judge, but the answer is plain text: the provider is built with
+    JSON mode off because an endpoint rejects `response_format: json_object` when the prompt does
+    not mention JSON. The context is assembled here from the stored report, the masked brief,
+    recommendations, the History page's own run list and the static AgentLens guide; nothing
+    outside it is fetched, and no score is ever written or changed.
+    """
     run = STORE.get(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="run not found")
@@ -1479,7 +1520,7 @@ def ask_agent(run_id: str, request: AskRequest) -> dict[str, Any]:
     if not question:
         raise HTTPException(status_code=400, detail="ask a question about this run")
     try:
-        provider = provider_from_env()
+        provider = provider_from_env(json_mode=False)
     except ConfigurationError as exc:
         raise HTTPException(
             status_code=503,
@@ -1491,6 +1532,8 @@ def ask_agent(run_id: str, request: AskRequest) -> dict[str, Any]:
         purpose=run.purpose,
         context=run.context_text,
         recommendations=recommendations,
+        history=_history_for_ask(),
+        current_run_id=run.id,
     )
     try:
         answer = answer_question(provider, question=question, context=context)

@@ -163,6 +163,23 @@ def test_json_mode_can_be_disabled() -> None:
     assert "response_format" not in json.loads(seen[0].content)
 
 
+def test_provider_from_env_can_override_json_mode_for_plain_text() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=_completion(content="plain text answer"))
+
+    provider = provider_from_env(
+        env=BASE_ENV,
+        transport=httpx.MockTransport(handler),
+        json_mode=False,
+    )
+
+    assert provider.complete(system="s", prompt="p") == "plain text answer"
+    assert "response_format" not in json.loads(seen[0].content)
+
+
 def test_legacy_token_parameter_can_be_selected() -> None:
     seen: list[httpx.Request] = []
 

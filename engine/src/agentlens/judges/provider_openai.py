@@ -34,7 +34,7 @@ import os
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -469,14 +469,21 @@ def provider_from_env(
     *,
     env: Mapping[str, str] | None = None,
     transport: httpx.BaseTransport | None = None,
+    json_mode: bool | None = None,
 ) -> ModelProvider:
     """Build the configured provider. Raises `ConfigurationError` before any model call.
 
     A base URL naming the Responses API selects `ResponsesProvider`; every other URL keeps the
     chat-completions provider. This is what lets the private gpt-5.6-sol endpoint work without a
     code change when the client only has its `/openai/responses` URL.
+
+    `json_mode` overrides `AGENTLENS_MODEL_JSON_MODE` for one caller. The judge needs JSON output;
+    the Ask AgentLens companion answers in plain text and turns it off, because endpoints reject
+    `response_format: json_object` when the prompt does not mention JSON.
     """
     settings = ModelSettings.from_env(env)
+    if json_mode is not None:
+        settings = replace(settings, json_mode=json_mode)
     values = dict(os.environ if env is None else env)
     api = (values.get("AGENTLENS_MODEL_API") or "chat").strip().lower()
     if api not in {"chat", "responses"}:
